@@ -1,5 +1,5 @@
 // Illustrative mock data only, not real scan results.
-import type { Finding, MockScan, Project, Report, Severity, Target } from "../types";
+import type { MockFinding, MockReport, MockScan, Project, Severity, Target } from "../types";
 
 export const projects: Project[] = [
   { id: "prj-001", name: "Internal Web Apps", description: "Quarterly assessment of internal tools", status: "active", created_at: "2026-09-01T09:00:00Z", updated_at: "2026-09-01T09:00:00Z" },
@@ -21,7 +21,7 @@ export const scans: MockScan[] = [
   { id: "SCAN-004", target: "demo.example.com", status: "Queued", findings: 0, started: "-" },
 ];
 
-export const findings: Finding[] = [
+export const findings: MockFinding[] = [
   { id: "FND-001", title: "SQL injection in search parameter", severity: "Critical", target: "demo.example.com", status: "Open" },
   { id: "FND-002", title: "Outdated TLS configuration", severity: "High", target: "staging.example.com", status: "In Review" },
   { id: "FND-003", title: "Missing security headers", severity: "Medium", target: "demo.example.com", status: "Open" },
@@ -29,7 +29,7 @@ export const findings: Finding[] = [
   { id: "FND-005", title: "robots.txt exposes paths", severity: "Informational", target: "staging.example.com", status: "Open" },
 ];
 
-export const reports: Report[] = [
+export const reports: MockReport[] = [
   { id: "RPT-001", name: "Internal Web Apps - Q3", project: "Internal Web Apps", generated: "2026-10-01" },
   { id: "RPT-002", name: "Customer Portal - Initial", project: "Customer Portal", generated: "2026-10-10" },
 ];

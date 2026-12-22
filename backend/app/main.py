@@ -5,6 +5,8 @@ from app.api.routes.targets import router as targets_router
 from app.api.routes.authorization import router as authorization_router
 from app.api.routes.auth import router as auth_router
 from app.api.routes.scans import router as scans_router
+from app.api.routes.findings import router as findings_router
+from app.api.routes.reports import router as reports_router
 
 app = FastAPI(
     title="PENTURION API",
@@ -41,3 +43,5 @@ app.include_router(targets_router, prefix="/api/v1")
 app.include_router(authorization_router, prefix="/api/v1")
 app.include_router(auth_router, prefix="/api/v1")
 app.include_router(scans_router, prefix="/api/v1")
+app.include_router(findings_router, prefix="/api/v1")
+app.include_router(reports_router, prefix="/api/v1")

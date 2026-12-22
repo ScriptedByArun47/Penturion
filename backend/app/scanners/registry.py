@@ -39,6 +39,7 @@ _AGENT_DEFINITIONS = (
         requires_scope_validation=True,
         retry_safe=True,
         timeout_seconds=120,
+        enabled=True,
     ),
     AgentDefinition(
         agent_id="A02",
@@ -51,6 +52,7 @@ _AGENT_DEFINITIONS = (
         requires_scope_validation=True,
         retry_safe=True,
         timeout_seconds=60,
+        enabled=True,
     ),
     AgentDefinition(
         agent_id="A03",
@@ -63,6 +65,7 @@ _AGENT_DEFINITIONS = (
         requires_scope_validation=True,
         retry_safe=True,
         timeout_seconds=120,
+        enabled=True,
     ),
     AgentDefinition(
         agent_id="A04",
@@ -75,6 +78,7 @@ _AGENT_DEFINITIONS = (
         requires_scope_validation=True,
         retry_safe=False,
         timeout_seconds=180,
+        enabled=True,
     ),
     AgentDefinition(
         agent_id="A05",
@@ -87,6 +91,7 @@ _AGENT_DEFINITIONS = (
         requires_scope_validation=True,
         retry_safe=False,
         timeout_seconds=180,
+        enabled=True,
     ),
     AgentDefinition(
         agent_id="A06",
@@ -99,6 +104,7 @@ _AGENT_DEFINITIONS = (
         requires_scope_validation=True,
         retry_safe=True,
         timeout_seconds=60,
+        enabled=True,
     ),
     AgentDefinition(
         agent_id="A07",
@@ -111,6 +117,7 @@ _AGENT_DEFINITIONS = (
         requires_scope_validation=True,
         retry_safe=False,
         timeout_seconds=180,
+        enabled=True,
     ),
     AgentDefinition(
         agent_id="A08",
@@ -123,6 +130,7 @@ _AGENT_DEFINITIONS = (
         requires_scope_validation=True,
         retry_safe=False,
         timeout_seconds=120,
+        enabled=True,
     ),
     AgentDefinition(
         agent_id="A09",
@@ -135,6 +143,7 @@ _AGENT_DEFINITIONS = (
         requires_scope_validation=True,
         retry_safe=True,
         timeout_seconds=120,
+        enabled=True,
     ),
     AgentDefinition(
         agent_id="A10",
@@ -147,6 +156,7 @@ _AGENT_DEFINITIONS = (
         requires_scope_validation=True,
         retry_safe=True,
         timeout_seconds=120,
+        enabled=True,
     ),
     AgentDefinition(
         agent_id="A11",
@@ -159,6 +169,7 @@ _AGENT_DEFINITIONS = (
         requires_scope_validation=True,
         retry_safe=True,
         timeout_seconds=30,
+        enabled=True,
     ),
     AgentDefinition(
         agent_id="A12",
@@ -171,6 +182,7 @@ _AGENT_DEFINITIONS = (
         requires_scope_validation=True,
         retry_safe=True,
         timeout_seconds=60,
+        enabled=True,
     ),
     AgentDefinition(
         agent_id="A13",
@@ -183,6 +195,7 @@ _AGENT_DEFINITIONS = (
         requires_scope_validation=True,
         retry_safe=True,
         timeout_seconds=120,
+        enabled=True,
     ),
     AgentDefinition(
         agent_id="A14",
@@ -195,6 +208,7 @@ _AGENT_DEFINITIONS = (
         requires_scope_validation=True,
         retry_safe=False,
         timeout_seconds=120,
+        enabled=True,
     ),
     AgentDefinition(
         agent_id="A15",
@@ -207,6 +221,7 @@ _AGENT_DEFINITIONS = (
         requires_scope_validation=True,
         retry_safe=True,
         timeout_seconds=60,
+        enabled=True,
     ),
     AgentDefinition(
         agent_id="A16",
@@ -219,6 +234,7 @@ _AGENT_DEFINITIONS = (
         requires_scope_validation=True,
         retry_safe=False,
         timeout_seconds=30,
+        enabled=True,
     ),
 )
 

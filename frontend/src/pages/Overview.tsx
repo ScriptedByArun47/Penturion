@@ -3,19 +3,23 @@ import { listProjects } from "../api/projects";
 import { listTargets } from "../api/targets";
 import { listAuthorizationRequests } from "../api/authorization";
 import { listScans } from "../api/scans";
+import { listFindings } from "../api/findings";
 import { mockDashboard as sample } from "../data/mockData";
-import type { AuthorizationRequest, Project, Scan, Target } from "../types";
+import type { AuthorizationRequest, Finding, Project, Scan, Target } from "../types";
 import OverviewCard from "../components/dashboard/OverviewCard";
 import SeverityChart from "../components/dashboard/SeverityChart";
 import RecentScans from "../components/dashboard/RecentScans";
 import DataTable from "../components/common/DataTable";
 import StatusBadge from "../components/common/StatusBadge";
 
+const SEVERITY_ORDER = ["Critical", "High", "Medium", "Low", "Informational"] as const;
+
 export default function Overview() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [targets, setTargets] = useState<Target[]>([]);
   const [requests, setRequests] = useState<AuthorizationRequest[]>([]);
   const [scans, setScans] = useState<Scan[]>([]);
+  const [findings, setFindings] = useState<Finding[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -23,10 +27,11 @@ export default function Overview() {
     let cancelled = false;
     (async () => {
       try {
-        const [projectList, requestList, scanList] = await Promise.all([
+        const [projectList, requestList, scanList, findingList] = await Promise.all([
           listProjects(),
           listAuthorizationRequests(),
           listScans().catch(() => [] as Scan[]),
+          listFindings().catch(() => [] as Finding[]),
         ]);
         const targetLists = await Promise.all(
           projectList.map((p) => listTargets(p.id).catch(() => [] as Target[])),
@@ -36,6 +41,7 @@ export default function Overview() {
         setTargets(targetLists.flat());
         setRequests(requestList);
         setScans(scanList);
+        setFindings(findingList);
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : "Failed to load dashboard.");
       } finally {
@@ -54,6 +60,14 @@ export default function Overview() {
     }
     return map;
   }, [targets]);
+
+  const severityData = useMemo(() => {
+    if (findings.length === 0) return sample.severity;
+    return SEVERITY_ORDER.map((name) => ({
+      name,
+      value: findings.filter((f) => f.severity.toLowerCase() === name.toLowerCase()).length,
+    }));
+  }, [findings]);
 
   if (loading) return <div className="card"><div className="empty">Loading dashboard...</div></div>;
 
@@ -92,12 +106,14 @@ export default function Overview() {
         />
       </div>
 
-      <p className="muted">
-        Vulnerability findings and severity distributions remain simulated until findings integration (Roadmap Module 22).
-      </p>
+      {findings.length === 0 && (
+        <p className="muted">
+          No findings recorded yet; chart below shows sample distribution until a scan produces findings.
+        </p>
+      )}
       <div className="grid2">
-        <div className="sample">
-          <SeverityChart data={sample.severity} />
+        <div className={findings.length === 0 ? "sample" : undefined}>
+          <SeverityChart data={severityData} />
         </div>
         <RecentScans scans={displayScans} targetMap={targetMap} />
       </div>

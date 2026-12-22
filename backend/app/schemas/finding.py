@@ -1,0 +1,22 @@
+"""Pydantic schemas for vulnerability findings."""
+
+from datetime import datetime
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict
+
+
+class FindingResponse(BaseModel):
+    """Public finding details returned by the API."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    scan_id: str
+    scanner_name: str
+    title: str
+    severity: str
+    description: str
+    evidence: dict[str, Any]
+    remediation: str
+    created_at: datetime

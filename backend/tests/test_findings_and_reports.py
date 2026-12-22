@@ -1,0 +1,112 @@
+"""Tests for /api/v1/findings and /api/v1/reports endpoints."""
+
+from app.core.database import get_db
+from app.models.finding import Finding
+from app.models.scan import Scan
+from app.models.user import User
+
+
+def get_test_db(client):
+    generator = client.app.dependency_overrides[get_db]()
+    db = next(generator)
+    return generator, db
+
+
+def _seed_scan_and_finding(client, target_id, owner_email="targets-reviewer@example.com"):
+    generator, db = get_test_db(client)
+    try:
+        user = db.query(User).filter(User.email == owner_email).first()
+        assert user is not None
+
+        scan = Scan(
+            target_id=target_id,
+            requested_by=user.id,
+            status="completed",
+            scan_type="web",
+        )
+        db.add(scan)
+        db.commit()
+        db.refresh(scan)
+
+        finding = Finding(
+            scan_id=scan.id,
+            scanner_name="A11",
+            title="Missing Content-Security-Policy header",
+            severity="low",
+            description="CSP header is not configured.",
+            evidence={"url": "https://example.com/", "missing_header": "content-security-policy"},
+            remediation="Configure a Content-Security-Policy header.",
+        )
+        db.add(finding)
+        db.commit()
+        db.refresh(finding)
+        return scan.id, finding.id
+    finally:
+        generator.close()
+
+
+def test_list_and_get_findings_for_owner(auth_client, target_id):
+    scan_id, finding_id = _seed_scan_and_finding(auth_client, target_id)
+
+    res = auth_client.get("/api/v1/findings")
+    assert res.status_code == 200
+    items = res.json()
+    assert len(items) == 1
+    assert items[0]["id"] == finding_id
+    assert items[0]["scan_id"] == scan_id
+    assert items[0]["severity"] == "low"
+
+    filtered = auth_client.get(f"/api/v1/findings?scan_id={scan_id}&severity=LOW")
+    assert filtered.status_code == 200
+    assert len(filtered.json()) == 1
+
+    single = auth_client.get(f"/api/v1/findings/{finding_id}")
+    assert single.status_code == 200
+    assert single.json()["title"] == "Missing Content-Security-Policy header"
+
+
+def test_findings_not_found_for_other_user(client, auth_client, target_id):
+    _, finding_id = _seed_scan_and_finding(auth_client, target_id)
+
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": "other-findings-user@example.com", "password": "StrongPassword123!"},
+    )
+    assert reg.status_code == 201
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "other-findings-user@example.com", "password": "StrongPassword123!"},
+    )
+    token = login.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    res = client.get("/api/v1/findings", headers=headers)
+    assert res.status_code == 200
+    assert res.json() == []
+
+    missing = client.get(f"/api/v1/findings/{finding_id}", headers=headers)
+    assert missing.status_code == 404
+
+
+def test_list_and_download_reports(auth_client, target_id):
+    scan_id, _ = _seed_scan_and_finding(auth_client, target_id)
+
+    res = auth_client.get("/api/v1/reports")
+    assert res.status_code == 200
+    reports = res.json()
+    assert len(reports) == 1
+    assert reports[0]["scan_id"] == scan_id
+    assert reports[0]["findings_count"] == 1
+    assert reports[0]["severity_counts"]["low"] == 1
+
+    dl_json = auth_client.get(f"/api/v1/reports/{scan_id}/download?format=json")
+    assert dl_json.status_code == 200
+    assert "attachment;" in dl_json.headers["content-disposition"]
+    body = dl_json.json()
+    assert body["scan_id"] == scan_id
+    assert len(body["findings"]) == 1
+
+    dl_text = auth_client.get(f"/api/v1/reports/{scan_id}/download?format=text")
+    assert dl_text.status_code == 200
+    assert "PENTURION Security Assessment Report" in dl_text.text
+    assert "Missing Content-Security-Policy header" in dl_text.text

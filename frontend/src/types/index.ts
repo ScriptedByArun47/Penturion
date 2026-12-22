@@ -91,15 +91,40 @@ export interface ScanCreate {
   scan_type?: "web";
 }
 
+// ---------- Findings & Reports (real backend) ----------
+export interface Finding {
+  id: string;
+  scan_id: string;
+  scanner_name: string;
+  title: string;
+  severity: string;
+  description: string;
+  evidence: Record<string, unknown>;
+  remediation: string;
+  created_at: string;
+}
+
+export interface Report {
+  id: string;
+  scan_id: string;
+  name: string;
+  project: string;
+  target: string;
+  scan_status: string;
+  findings_count: number;
+  severity_counts: Record<string, number>;
+  generated: string;
+}
+
 // ---------- API errors ----------
 export interface ApiValidationError { loc: (string | number)[]; msg: string; type: string }
 
-// ---------- Mock-only (Findings & Reports pending backend) ----------
+// ---------- Mock-only fallbacks ----------
 export type Severity = "Critical" | "High" | "Medium" | "Low" | "Informational";
 export type FindingStatus = "Open" | "In Review" | "Resolved";
 
-export interface Finding { id: string; title: string; severity: Severity; target: string; status: FindingStatus }
-export interface Report { id: string; name: string; project: string; generated: string }
+export interface MockFinding { id: string; title: string; severity: Severity; target: string; status: FindingStatus }
+export interface MockReport { id: string; name: string; project: string; generated: string }
 
 // Mock scan definition for fallback and sample dashboard
 export interface MockScan {

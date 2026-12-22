@@ -159,9 +159,13 @@ def test_unknown_agent_is_rejected():
 
 
 def test_disabled_agent_is_rejected():
+    disabled_registry = {
+        "A01": replace(AGENT_REGISTRY["A01"], enabled=False),
+    }
     with pytest.raises(ValueError):
         AgentExecutor(
             implementations={"A01": SuccessfulAgent("A01")},
+            registry=disabled_registry,
         )
 
 
