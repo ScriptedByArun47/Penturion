@@ -19,4 +19,6 @@ class FindingResponse(BaseModel):
     description: str
     evidence: dict[str, Any]
     remediation: str
+    cvss_score: float | None = None
+    cvss_vector: str | None = None
     created_at: datetime

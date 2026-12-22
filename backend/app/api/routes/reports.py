@@ -14,6 +14,7 @@ from app.models.project import Project
 from app.models.scan import Scan
 from app.models.target import Target
 from app.models.user import User
+from app.reports.pdf_generator import generate_scan_pdf_report
 from app.schemas.report import ReportResponse
 
 
@@ -79,7 +80,7 @@ def list_reports(
 @router.get("/{scan_id}/download")
 def download_report(
     scan_id: str,
-    format: Literal["json", "text"] = Query(default="json"),
+    format: Literal["json", "text", "pdf"] = Query(default="json"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -109,6 +110,25 @@ def download_report(
         ).all()
     )
 
+    if format == "pdf":
+        pdf_bytes = generate_scan_pdf_report(
+            project_name=project.name,
+            target_value=target.value,
+            target_type=target.target_type,
+            scan_id=scan.id,
+            scan_status=scan.status,
+            generated_at=scan.completed_at or scan.created_at,
+            severity_counts=_severity_counts(findings),
+            findings=findings,
+        )
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'attachment; filename="penturion-report-{scan.id}.pdf"'
+            },
+        )
+
     if format == "text":
         lines = [
             "PENTURION Security Assessment Report",
@@ -123,7 +143,7 @@ def download_report(
         for idx, f in enumerate(findings, start=1):
             lines.extend(
                 [
-                    f"{idx}. [{f.severity.upper()}] {f.title} ({f.scanner_name})",
+                    f"{idx}. [{f.severity.upper()}] {f.title} ({f.scanner_name}) CVSS: {f.cvss_score if f.cvss_score is not None else 'N/A'}",
                     f"   Description: {f.description}",
                     f"   Remediation: {f.remediation or 'N/A'}",
                     "",
@@ -153,6 +173,8 @@ def download_report(
                 "description": f.description,
                 "evidence": f.evidence,
                 "remediation": f.remediation,
+                "cvss_score": f.cvss_score,
+                "cvss_vector": f.cvss_vector,
                 "created_at": f.created_at.isoformat(),
             }
             for f in findings

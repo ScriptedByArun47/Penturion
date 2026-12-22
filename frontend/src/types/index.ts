@@ -88,7 +88,7 @@ export interface Scan {
 export interface ScanCreate {
   target_id: string;
   authorization_request_id: string;
-  scan_type?: "web";
+  scan_type?: "web" | "full";
 }
 
 // ---------- Findings & Reports (real backend) ----------
@@ -101,6 +101,8 @@ export interface Finding {
   description: string;
   evidence: Record<string, unknown>;
   remediation: string;
+  cvss_score?: number | null;
+  cvss_vector?: string | null;
   created_at: string;
 }
 

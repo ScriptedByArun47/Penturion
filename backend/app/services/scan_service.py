@@ -24,7 +24,9 @@ from app.core.database import SessionLocal
 from app.scanners.heartbeat import ScanHeartbeatKeeper
 
 from app.models.finding import Finding
+from app.findings.cvss import calculate_cvss31_base_score, default_cvss_for_severity
 from app.scanners.adapters.http_scanner import HTTPScanner
+from app.scanners.orchestrator import AgentOrchestrator
 from app.scanners.recon.crtsh_provider import CrtShSubdomainProvider
 
 from app.scanners.agent_context import (
@@ -313,7 +315,7 @@ def create_scan(
     """Create a queued scan only for an authorized target."""
 
     # Enforce an allowlist rather than accepting arbitrary scan types.
-    allowed_scan_types = {"web"}
+    allowed_scan_types = {"web", "full"}
 
     if scan_type not in allowed_scan_types:
         raise ValueError("Unsupported scan type")
@@ -761,9 +763,36 @@ def process_next_scan(
                 # 5. Run passive A01 discovery before active HTTP scanning.
         scanner_error = None
         result = None
+        agent_findings: list[tuple[str, object]] = []
 
         try:
-            if target_type == "domain":
+            if validated_scan.scan_type == "full":
+                orch_target = root_domain if target_type == "domain" else scan_url
+                orch_auth_value = (
+                    root_domain
+                    if target_type == "domain"
+                    else validated_scan.target.value
+                )
+                orch_context = AgentExecutionContext(
+                    scan_id=scan_id,
+                    target=orch_target,
+                    target_type=target_type,
+                    authorized_value=orch_auth_value,
+                    timeout_seconds=180,
+                    cancel_event=keeper.cancel_event,
+                    request_limiter=_NoopRequestLimiter(),
+                )
+                orch_result = AgentOrchestrator().run(orch_context)
+                for agent_id, agent_res in orch_result.results.items():
+                    for item in agent_res.findings:
+                        agent_findings.append((agent_id, item))
+                result = ScannerResult(
+                    scanner_name="orchestrator",
+                    target=scan_url,
+                    success=True,
+                    findings=(),
+                )
+            elif target_type == "domain":
                 context = AgentExecutionContext(
                     scan_id=scan_id,
                     target=root_domain,
@@ -957,7 +986,10 @@ def process_next_scan(
             "critical",
         }
 
-        for item in result.findings:
+        for scanner_label, item in [
+            *((result.scanner_name, f) for f in result.findings),
+            *agent_findings,
+        ]:
             severity = item.severity.lower()
 
             if severity not in allowed_severities:
@@ -965,15 +997,31 @@ def process_next_scan(
                     "Scanner returned an unsupported severity"
                 )
 
+            raw_vector = (
+                item.evidence.get("cvss_vector")
+                if isinstance(item.evidence, dict)
+                else None
+            )
+            if isinstance(raw_vector, str) and raw_vector.startswith("CVSS:3.1/"):
+                try:
+                    cvss_score = calculate_cvss31_base_score(raw_vector)
+                    cvss_vector = raw_vector
+                except ValueError:
+                    cvss_score, cvss_vector = default_cvss_for_severity(severity)
+            else:
+                cvss_score, cvss_vector = default_cvss_for_severity(severity)
+
             db.add(
                 Finding(
                     scan_id=scan_id,
-                    scanner_name=result.scanner_name,
+                    scanner_name=scanner_label,
                     title=item.title,
                     severity=severity,
                     description=item.description,
                     evidence=item.evidence,
                     remediation=item.remediation,
+                    cvss_score=cvss_score,
+                    cvss_vector=cvss_vector,
                 )
             )
 

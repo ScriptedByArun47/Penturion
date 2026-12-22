@@ -110,3 +110,9 @@ def test_list_and_download_reports(auth_client, target_id):
     assert dl_text.status_code == 200
     assert "PENTURION Security Assessment Report" in dl_text.text
     assert "Missing Content-Security-Policy header" in dl_text.text
+
+    dl_pdf = auth_client.get(f"/api/v1/reports/{scan_id}/download?format=pdf")
+    assert dl_pdf.status_code == 200
+    assert dl_pdf.headers["content-type"] == "application/pdf"
+    assert ".pdf" in dl_pdf.headers["content-disposition"]
+    assert dl_pdf.content.startswith(b"%PDF-")

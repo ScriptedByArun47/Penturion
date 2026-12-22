@@ -63,6 +63,13 @@ export default function Findings() {
           { header: "Scanner", render: (f) => f.scanner_name },
           { header: "Title", render: (f) => f.title },
           { header: "Severity", render: (f) => <StatusBadge label={f.severity} /> },
+          {
+            header: "CVSS",
+            render: (f) =>
+              f.cvss_score !== null && f.cvss_score !== undefined
+                ? f.cvss_score.toFixed(1)
+                : "-",
+          },
           { header: "Remediation", render: (f) => f.remediation || "-" },
           {
             header: "Detected",

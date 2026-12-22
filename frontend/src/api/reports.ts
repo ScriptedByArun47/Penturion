@@ -24,7 +24,7 @@ export async function listReports(): Promise<Report[]> {
 
 export async function downloadReport(
   scanId: string,
-  format: "json" | "text" = "json",
+  format: "json" | "text" | "pdf" = "json",
 ): Promise<void> {
   if (USE_MOCK) {
     const blob = new Blob([JSON.stringify(mockReports, null, 2)], {
@@ -55,7 +55,8 @@ export async function downloadReport(
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `penturion-report-${scanId}.${format === "text" ? "txt" : "json"}`;
+  const ext = format === "text" ? "txt" : format;
+  a.download = `penturion-report-${scanId}.${ext}`;
   document.body.appendChild(a);
   a.click();
   a.remove();

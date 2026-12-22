@@ -24,6 +24,7 @@ export default function Scans() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const [selectedRequestId, setSelectedRequestId] = useState<string>("");
+  const [scanType, setScanType] = useState<"web" | "full">("web");
 
   const [selectedScan, setSelectedScan] = useState<Scan | null>(null);
   const [scanFindings, setScanFindings] = useState<Finding[]>([]);
@@ -113,7 +114,7 @@ export default function Scans() {
       const newScan = await createScan({
         target_id: authReq.target_id,
         authorization_request_id: authReq.id,
-        scan_type: "web",
+        scan_type: scanType,
       });
 
       setScans((prev) => [newScan, ...prev]);
@@ -172,6 +173,15 @@ export default function Scans() {
                     Target: {targetMap.get(req.target_id) ?? req.target_id} — Scope: {req.requested_scope}
                   </option>
                 ))}
+              </select>
+              <select
+                value={scanType}
+                onChange={(e) => setScanType(e.target.value as "web" | "full")}
+                aria-label="Scan type"
+                disabled={creating}
+              >
+                <option value="web">Web (Quick Headers)</option>
+                <option value="full">Full (All 16 Agents)</option>
               </select>
               <button type="submit" disabled={creating || !selectedRequestId}>
                 {creating ? "Queueing..." : "Start scan"}
@@ -257,6 +267,13 @@ export default function Scans() {
                   { header: "Scanner", render: (f) => f.scanner_name },
                   { header: "Title", render: (f) => f.title },
                   { header: "Severity", render: (f) => <StatusBadge label={f.severity} /> },
+                  {
+                    header: "CVSS",
+                    render: (f) =>
+                      f.cvss_score !== null && f.cvss_score !== undefined
+                        ? f.cvss_score.toFixed(1)
+                        : "-",
+                  },
                   { header: "Remediation", render: (f) => f.remediation || "-" },
                 ]}
               />

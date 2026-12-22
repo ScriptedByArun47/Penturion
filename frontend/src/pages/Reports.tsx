@@ -26,7 +26,7 @@ export default function Reports() {
     void load();
   }, [load]);
 
-  const onDownload = async (scanId: string, format: "json" | "text") => {
+  const onDownload = async (scanId: string, format: "json" | "text" | "pdf") => {
     setDownloadingId(scanId);
     setError(null);
     try {
@@ -69,6 +69,14 @@ export default function Reports() {
               <span className="toolbar" style={{ margin: 0, gap: "6px" }}>
                 <button
                   type="button"
+                  disabled={downloadingId === r.scan_id}
+                  onClick={() => void onDownload(r.scan_id, "pdf")}
+                >
+                  PDF
+                </button>
+                <button
+                  type="button"
+                  className="btn-ghost"
                   disabled={downloadingId === r.scan_id}
                   onClick={() => void onDownload(r.scan_id, "json")}
                 >
