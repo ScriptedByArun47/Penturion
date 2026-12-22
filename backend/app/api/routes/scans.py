@@ -1,12 +1,14 @@
 """API routes for authorized scan management."""
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_current_user
 from app.core.database import get_db
+from app.models.agent_execution import AgentExecution
 from app.models.user import User
-from app.schemas.scan import ScanCreate, ScanResponse
+from app.schemas.scan import AgentExecutionResponse, ScanCreate, ScanResponse
 from app.services.scan_service import (
     ScanAuthorizationError,
     ScanLifecycleError,
@@ -55,6 +57,28 @@ def get_scan_details(
         )
 
     return scan
+
+
+@router.get("/{scan_id}/executions", response_model=list[AgentExecutionResponse])
+def get_scan_agent_executions(
+    scan_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List per-agent execution timeline records for an owned scan."""
+    scan = get_scan(db=db, scan_id=scan_id, owner_id=current_user.id)
+    if scan is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Scan not found",
+        )
+
+    statement = (
+        select(AgentExecution)
+        .where(AgentExecution.scan_id == scan_id)
+        .order_by(AgentExecution.agent_id.asc(), AgentExecution.attempt_number.asc())
+    )
+    return list(db.scalars(statement).all())
 
 @router.post(
     "",

@@ -28,4 +28,22 @@ class ScanResponse(BaseModel):
     created_at: datetime
     started_at: datetime | None
     completed_at: datetime | None
-    cancel_requested_at: datetime | None
+    cancel_requested_at: datetime | None = None
+
+
+class AgentExecutionResponse(BaseModel):
+    """Per-agent execution telemetry for a scan."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    scan_id: str
+    agent_id: str
+    agent_name: str
+    attempt_number: int
+    status: str
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+    duration_ms: int | None = None
+    findings_count: int
+    assets_discovered: int

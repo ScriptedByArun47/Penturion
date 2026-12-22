@@ -24,9 +24,12 @@ from app.core.database import SessionLocal
 from app.scanners.heartbeat import ScanHeartbeatKeeper
 
 from app.models.finding import Finding
+from app.models.agent_execution import AgentExecution
+from app.evidence.store import save_finding_evidence
 from app.findings.cvss import calculate_cvss31_base_score, default_cvss_for_severity
 from app.scanners.adapters.http_scanner import HTTPScanner
 from app.scanners.orchestrator import AgentOrchestrator
+from app.scanners.registry import AGENT_REGISTRY
 from app.scanners.recon.crtsh_provider import CrtShSubdomainProvider
 
 from app.scanners.agent_context import (
@@ -782,8 +785,29 @@ def process_next_scan(
                     cancel_event=keeper.cancel_event,
                     request_limiter=_NoopRequestLimiter(),
                 )
+                orch_started = datetime.now(timezone.utc)
                 orch_result = AgentOrchestrator().run(orch_context)
+                orch_completed = datetime.now(timezone.utc)
                 for agent_id, agent_res in orch_result.results.items():
+                    agent_def = AGENT_REGISTRY.get(agent_id)
+                    db.add(
+                        AgentExecution(
+                            scan_id=scan_id,
+                            agent_id=agent_id,
+                            agent_name=agent_def.name if agent_def else agent_id,
+                            attempt_number=1,
+                            status="completed" if agent_res.success else "failed",
+                            started_at=orch_started,
+                            completed_at=orch_completed,
+                            duration_ms=max(
+                                1,
+                                int((orch_completed - orch_started).total_seconds() * 1000),
+                            ),
+                            findings_count=len(agent_res.findings),
+                            assets_discovered=len(agent_res.asset_candidates),
+                            error_message=agent_res.error,
+                        )
+                    )
                     for item in agent_res.findings:
                         agent_findings.append((agent_id, item))
                 result = ScannerResult(
@@ -986,6 +1010,7 @@ def process_next_scan(
             "critical",
         }
 
+        persisted_findings: list[Finding] = []
         for scanner_label, item in [
             *((result.scanner_name, f) for f in result.findings),
             *agent_findings,
@@ -1011,19 +1036,37 @@ def process_next_scan(
             else:
                 cvss_score, cvss_vector = default_cvss_for_severity(severity)
 
-            db.add(
-                Finding(
-                    scan_id=scan_id,
-                    scanner_name=scanner_label,
-                    title=item.title,
-                    severity=severity,
-                    description=item.description,
-                    evidence=item.evidence,
-                    remediation=item.remediation,
-                    cvss_score=cvss_score,
-                    cvss_vector=cvss_vector,
-                )
+            finding_obj = Finding(
+                scan_id=scan_id,
+                scanner_name=scanner_label,
+                title=item.title,
+                severity=severity,
+                description=item.description,
+                evidence=item.evidence,
+                remediation=item.remediation,
+                cvss_score=cvss_score,
+                cvss_vector=cvss_vector,
             )
+            db.add(finding_obj)
+            persisted_findings.append(finding_obj)
+
+        if persisted_findings:
+            db.flush()
+            for finding_obj in persisted_findings:
+                save_finding_evidence(
+                    scan_id=scan_id,
+                    finding_id=finding_obj.id,
+                    payload={
+                        "finding_id": finding_obj.id,
+                        "scan_id": scan_id,
+                        "scanner_name": finding_obj.scanner_name,
+                        "title": finding_obj.title,
+                        "severity": finding_obj.severity,
+                        "cvss_score": finding_obj.cvss_score,
+                        "cvss_vector": finding_obj.cvss_vector,
+                        "evidence": finding_obj.evidence,
+                    },
+                )
 
         # 9. Complete the scan.
         # Findings and completion remain in one transaction.

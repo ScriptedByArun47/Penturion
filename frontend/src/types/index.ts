@@ -91,6 +91,20 @@ export interface ScanCreate {
   scan_type?: "web" | "full";
 }
 
+export interface AgentExecution {
+  id: string;
+  scan_id: string;
+  agent_id: string;
+  agent_name: string;
+  attempt_number: number;
+  status: string;
+  started_at: string | null;
+  completed_at: string | null;
+  duration_ms: number | null;
+  findings_count: number;
+  assets_discovered: number;
+}
+
 // ---------- Findings & Reports (real backend) ----------
 export interface Finding {
   id: string;
@@ -104,6 +118,17 @@ export interface Finding {
   cvss_score?: number | null;
   cvss_vector?: string | null;
   created_at: string;
+}
+
+export interface FindingAnalysis {
+  finding_id: string;
+  title: string;
+  severity: string;
+  cvss_score: number | null;
+  priority: string;
+  risk_summary: string;
+  remediation_steps: string[];
+  verification_guidance: string;
 }
 
 export interface Report {

@@ -22,3 +22,16 @@ class FindingResponse(BaseModel):
     cvss_score: float | None = None
     cvss_vector: str | None = None
     created_at: datetime
+
+
+class FindingAnalysisResponse(BaseModel):
+    """Structured defensive analysis for a vulnerability finding."""
+
+    finding_id: str
+    title: str
+    severity: str
+    cvss_score: float | None = None
+    priority: str
+    risk_summary: str
+    remediation_steps: list[str]
+    verification_guidance: str

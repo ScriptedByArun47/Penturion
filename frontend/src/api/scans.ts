@@ -1,5 +1,5 @@
 import { apiRequest } from "./client";
-import type { Scan, ScanCreate } from "../types";
+import type { AgentExecution, Scan, ScanCreate } from "../types";
 
 export const USE_MOCK = import.meta.env.VITE_USE_MOCK === "true";
 
@@ -62,4 +62,9 @@ export async function getScan(id: string): Promise<Scan> {
     return found;
   }
   return apiRequest<Scan>(`/scans/${id}`);
+}
+
+export async function listScanExecutions(id: string): Promise<AgentExecution[]> {
+  if (USE_MOCK) return [];
+  return apiRequest<AgentExecution[]>(`/scans/${id}/executions`);
 }

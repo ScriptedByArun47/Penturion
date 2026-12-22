@@ -1,7 +1,4 @@
 export default function StatusBadge({ label }: { label: string }) {
-  return (
-    <span className={`badge badge-${label.toLowerCase().replace(/\s+/g, "-")}`}>
-      {label}
-    </span>
-  );
+  const normalized = label.toLowerCase().replace(/\s+/g, "-");
+  return <span className={`badge badge-${normalized}`}>{label}</span>;
 }

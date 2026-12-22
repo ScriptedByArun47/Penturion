@@ -63,5 +63,13 @@ def test_full_scan_executes_orchestrator_and_persists_findings(
         assert len(findings) == 1
         assert findings[0].scanner_name == "A11"
         assert findings[0].title == "Missing Strict-Transport-Security header"
+
+        exec_res = auth_client.get(f"/api/v1/scans/{scan_id}/executions")
+        assert exec_res.status_code == 200
+        executions = exec_res.json()
+        assert len(executions) == 1
+        assert executions[0]["agent_id"] == "A11"
+        assert executions[0]["status"] == "completed"
+        assert executions[0]["findings_count"] == 1
     finally:
         db_generator.close()

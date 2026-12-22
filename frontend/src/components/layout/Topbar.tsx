@@ -1,28 +1,27 @@
 import { useLocation } from "react-router-dom";
-import { LogOut } from "lucide-react";
+import { LogOut, Shield } from "lucide-react";
 import { useAuth } from "../../auth/AuthContext";
 
-// Pages that still show sample data. Pages not listed here use the real backend.
-const sampleLabels: Record<string, string> = {
-  "/": "Partly sample data",
-  "/scans": "Sample data",
-  "/findings": "Sample data",
-  "/reports": "Sample data",
-};
+const USE_MOCK = import.meta.env.VITE_USE_MOCK === "true";
 
 export default function Topbar() {
   const { pathname } = useLocation();
   const { user, logout } = useAuth();
   const title =
     pathname === "/"
-      ? "Overview"
+      ? "Security Overview"
       : pathname.slice(1).replace(/^./, (c) => c.toUpperCase());
 
   return (
     <header className="topbar">
-      <h1>{title}</h1>
+      <div className="topbar-title">
+        <Shield size={18} style={{ color: "var(--accent)" }} />
+        <h1>{title}</h1>
+      </div>
       <div className="topbar-right">
-        {sampleLabels[pathname] && <span className="pill">{sampleLabels[pathname]}</span>}
+        <span className={`pill ${USE_MOCK ? "pill-warn" : "pill-live"}`}>
+          {USE_MOCK ? "Mock mode" : "Live API"}
+        </span>
         {user && (
           <>
             <span className="user-info">

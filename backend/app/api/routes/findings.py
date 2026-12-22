@@ -6,10 +6,12 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_current_user
 from app.core.database import get_db
+from app.evidence.store import load_finding_evidence
+from app.findings.analyzer import analyze_finding
 from app.models.finding import Finding
 from app.models.scan import Scan
 from app.models.user import User
-from app.schemas.finding import FindingResponse
+from app.schemas.finding import FindingAnalysisResponse, FindingResponse
 
 
 router = APIRouter(
@@ -67,3 +69,69 @@ def get_finding(
         )
 
     return finding
+
+
+@router.get("/{finding_id}/evidence")
+def get_finding_evidence(
+    finding_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Retrieve stored evidence artifact for an owned finding."""
+    statement = (
+        select(Finding)
+        .join(Scan, Finding.scan_id == Scan.id)
+        .where(
+            Finding.id == finding_id,
+            Scan.requested_by == current_user.id,
+        )
+    )
+
+    finding = db.scalars(statement).first()
+    if finding is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Finding not found",
+        )
+
+    stored = load_finding_evidence(
+        scan_id=finding.scan_id,
+        finding_id=finding.id,
+    )
+    if stored is not None:
+        return stored
+
+    return {
+        "finding_id": finding.id,
+        "scan_id": finding.scan_id,
+        "scanner_name": finding.scanner_name,
+        "title": finding.title,
+        "severity": finding.severity,
+        "evidence": finding.evidence,
+    }
+
+
+@router.post("/{finding_id}/analyze", response_model=FindingAnalysisResponse)
+def analyze_finding_endpoint(
+    finding_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return structured defensive risk analysis and remediation steps for a finding."""
+    statement = (
+        select(Finding)
+        .join(Scan, Finding.scan_id == Scan.id)
+        .where(
+            Finding.id == finding_id,
+            Scan.requested_by == current_user.id,
+        )
+    )
+
+    finding = db.scalars(statement).first()
+    if finding is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Finding not found",
+        )
+
+    return analyze_finding(finding)
