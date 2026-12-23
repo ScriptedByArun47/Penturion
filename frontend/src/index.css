@@ -636,25 +636,41 @@ textarea::placeholder {
 /* Tabs */
 .tab-group {
   display: inline-flex;
-  background: var(--panel-subtle);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 2px;
+  gap: 4px;
+  border-bottom: 1px solid var(--line-soft);
 }
 
 .tab-btn {
   background: transparent;
   border: 0;
+  border-bottom: 2px solid transparent;
   color: var(--muted);
-  padding: 6px 14px;
-  font-size: 0.82rem;
+  padding: 8px 14px;
+  font-size: 0.84rem;
   font-weight: 600;
-  border-radius: 4px;
+  border-radius: 0;
 }
 
 .tab-btn.active {
-  background: var(--accent);
-  color: #ffffff;
+  background: transparent;
+  color: var(--text);
+  border-bottom-color: var(--brand-color);
+}
+
+@keyframes flowDash {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+
+.flow-edge-animated {
+  stroke-dasharray: 6 6;
+  animation: flowDash 1.2s linear infinite;
+}
+
+.flow-edge-paused {
+  stroke-dasharray: 6 6;
+  animation: none;
 }
 
 /* Toolbar */

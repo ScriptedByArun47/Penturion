@@ -1,4 +1,4 @@
-"""A16 HTTP Method Analysis agent."""
+"""A16 HTTP Method Analysis agent with status validation and evidence."""
 
 from __future__ import annotations
 
@@ -38,6 +38,10 @@ class HTTPMethodAnalysisAgent:
 
             findings: list[ScanFinding] = []
             for url, response in responses:
+                # Ignore 403/404/405 responses where Allow headers are often generic stubs.
+                if response.status_code not in (200, 204):
+                    continue
+
                 allow_header = response.headers.get("allow", "")
                 if not allow_header:
                     continue
@@ -56,13 +60,15 @@ class HTTPMethodAnalysisAgent:
                             severity="low",
                             description=(
                                 "The server advertised HTTP methods in the Allow "
-                                "header that are often unnecessary or risky if "
-                                "enabled unintentionally."
+                                "header on a 200/204 OPTIONS response."
                             ),
                             evidence={
                                 "url": url,
+                                "http_status": response.status_code,
+                                "allow_header": allow_header,
                                 "advertised_methods": sorted(methods),
                                 "flagged_methods": flagged,
+                                "confidence": "medium",
                             },
                             remediation=(
                                 "Disable unused HTTP methods such as TRACE, TRACK, "

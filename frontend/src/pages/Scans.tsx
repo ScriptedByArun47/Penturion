@@ -17,34 +17,42 @@ import ThemeToggle from "../components/common/ThemeToggle";
 
 interface AgentNodeDef {
   id: string;
-  label: string;
+  shortName: string;
   fullName: string;
   x: number;
   y: number;
   parents: string[];
+  edgeLabel?: string;
   scannerKeys: string[];
 }
 
+const NODE_W = 132;
+const NODE_H = 44;
+
 const AGENT_GRAPH: AgentNodeDef[] = [
-  { id: "A01", label: "A01 Subdomains", fullName: "Subdomain Discovery", x: 75, y: 175, parents: [], scannerKeys: ["a01", "subdomain"] },
-  { id: "A02", label: "A02 DNS", fullName: "DNS Enumeration", x: 165, y: 175, parents: ["A01"], scannerKeys: ["a02", "dns"] },
-  { id: "A03", label: "A03 Live hosts", fullName: "Live Host Discovery", x: 255, y: 175, parents: ["A02"], scannerKeys: ["a03", "live"] },
+  // Column 1: vertical chain A01 -> A02 -> A03
+  { id: "A01", shortName: "Subdomains", fullName: "Subdomain Discovery", x: 18, y: 120, parents: [], scannerKeys: ["a01", "subdomain"] },
+  { id: "A02", shortName: "DNS", fullName: "DNS Enumeration", x: 18, y: 205, parents: ["A01"], edgeLabel: "subdomains", scannerKeys: ["a02", "dns"] },
+  { id: "A03", shortName: "Live hosts", fullName: "Live Host Discovery", x: 18, y: 290, parents: ["A02"], edgeLabel: "records", scannerKeys: ["a03", "live"] },
 
-  { id: "A04", label: "A04 Ports", fullName: "Port Scanning", x: 390, y: 60, parents: ["A03"], scannerKeys: ["a04", "port"] },
-  { id: "A05", label: "A05 Crawl", fullName: "Web Crawling", x: 390, y: 120, parents: ["A03"], scannerKeys: ["a05", "crawl"] },
-  { id: "A06", label: "A06 Tech", fullName: "Tech Fingerprinting", x: 390, y: 180, parents: ["A03"], scannerKeys: ["a06", "tech"] },
-  { id: "A07", label: "A07 Directories", fullName: "Directory Discovery", x: 390, y: 240, parents: ["A03"], scannerKeys: ["a07", "dir"] },
-  { id: "A11", label: "A11 Headers", fullName: "Security Headers", x: 390, y: 300, parents: ["A03"], scannerKeys: ["a11", "header"] },
-  { id: "A12", label: "A12 TLS", fullName: "TLS Configuration", x: 390, y: 355, parents: ["A03"], scannerKeys: ["a12", "tls", "ssl"] },
-  { id: "A16", label: "A16 Methods", fullName: "HTTP Methods", x: 390, y: 410, parents: ["A03"], scannerKeys: ["a16", "method"] },
+  // Column 2: 7 surface & check agents branching from A03
+  { id: "A04", shortName: "Ports", fullName: "Port Scanning", x: 245, y: 24, parents: ["A03"], edgeLabel: "hosts", scannerKeys: ["a04", "port"] },
+  { id: "A05", shortName: "Crawl", fullName: "Web Crawling", x: 245, y: 98, parents: ["A03"], edgeLabel: "hosts", scannerKeys: ["a05", "crawl"] },
+  { id: "A06", shortName: "Tech", fullName: "Tech Fingerprinting", x: 245, y: 172, parents: ["A03"], edgeLabel: "hosts", scannerKeys: ["a06", "tech"] },
+  { id: "A07", shortName: "Directories", fullName: "Directory Discovery", x: 245, y: 246, parents: ["A03"], edgeLabel: "hosts", scannerKeys: ["a07", "dir"] },
+  { id: "A11", shortName: "Headers", fullName: "Security Headers", x: 245, y: 320, parents: ["A03"], edgeLabel: "hosts", scannerKeys: ["a11", "header"] },
+  { id: "A12", shortName: "TLS", fullName: "TLS Configuration", x: 245, y: 394, parents: ["A03"], edgeLabel: "hosts", scannerKeys: ["a12", "tls", "ssl"] },
+  { id: "A16", shortName: "Methods", fullName: "HTTP Methods", x: 245, y: 468, parents: ["A03"], edgeLabel: "hosts", scannerKeys: ["a16", "method"] },
 
-  { id: "A08", label: "A08 Files", fullName: "Sensitive Files", x: 560, y: 75, parents: ["A05"], scannerKeys: ["a08", "file", "backup"] },
-  { id: "A09", label: "A09 JavaScript", fullName: "JS Discovery", x: 560, y: 135, parents: ["A05"], scannerKeys: ["a09", "js", "javascript"] },
-  { id: "A13", label: "A13 CVE", fullName: "CVE Detection", x: 560, y: 195, parents: ["A06"], scannerKeys: ["a13", "cve"] },
-  { id: "A14", label: "A14 Disclosure", fullName: "Info Disclosure", x: 560, y: 255, parents: ["A05"], scannerKeys: ["a14", "disclosure"] },
-  { id: "A15", label: "A15 Cookies", fullName: "Cookie Security", x: 560, y: 315, parents: ["A11"], scannerKeys: ["a15", "cookie"] },
+  // Column 3: deep analysis agents
+  { id: "A08", shortName: "Files", fullName: "Sensitive files", x: 470, y: 38, parents: ["A05"], edgeLabel: "URLs", scannerKeys: ["a08", "file", "backup"] },
+  { id: "A09", shortName: "JavaScript", fullName: "JS Discovery", x: 470, y: 120, parents: ["A05"], edgeLabel: "scripts", scannerKeys: ["a09", "js", "javascript"] },
+  { id: "A13", shortName: "CVE", fullName: "CVE Detection", x: 470, y: 196, parents: ["A06"], edgeLabel: "versions", scannerKeys: ["a13", "cve"] },
+  { id: "A14", shortName: "Disclosure", fullName: "Info Disclosure", x: 470, y: 272, parents: ["A05"], edgeLabel: "URLs", scannerKeys: ["a14", "disclosure"] },
+  { id: "A15", shortName: "Cookies", fullName: "Cookie Security", x: 470, y: 348, parents: ["A11"], edgeLabel: "cookies", scannerKeys: ["a15", "cookie"] },
 
-  { id: "A10", label: "A10 Secrets", fullName: "Secret Analysis", x: 705, y: 135, parents: ["A09"], scannerKeys: ["a10", "secret"] },
+  // Column 4: secret analysis
+  { id: "A10", shortName: "Secrets", fullName: "Secret Analysis", x: 675, y: 120, parents: ["A09"], edgeLabel: "script text", scannerKeys: ["a10", "secret"] },
 ];
 
 const SEV_RANK: Record<string, number> = {
@@ -111,6 +119,7 @@ export default function Scans() {
 
   const [viewMode, setViewMode] = useState<"network" | "timeline">("network");
   const [highlightImportant, setHighlightImportant] = useState(false);
+  const [flowPaused, setFlowPaused] = useState(false);
   const [selectedAgentId, setSelectedAgentId] = useState<string>("A08");
   const [replayPct, setReplayPct] = useState(100);
   const [replaying, setReplaying] = useState(false);
@@ -504,19 +513,33 @@ export default function Scans() {
                   setReplayPct(Number(e.target.value));
                 }}
                 aria-label="Replay scan progress"
-                style={{ width: 160, accentColor: "var(--accent)" }}
+                style={{ width: 170, accentColor: "var(--brand-color)" }}
               />
             </div>
           </div>
 
           {viewMode === "network" ? (
             <>
-              <div className="network-canvas">
-                <svg viewBox="0 0 780 445" style={{ width: "100%", height: "auto", display: "block" }}>
+              <div className="network-canvas" style={{ padding: "8px 8px 12px" }}>
+                <svg viewBox="0 0 830 530" style={{ width: "100%", height: "auto", display: "block" }}>
+                  {/* Edges */}
                   {AGENT_GRAPH.flatMap((node) =>
                     node.parents.map((pid) => {
                       const parent = AGENT_GRAPH.find((p) => p.id === pid);
                       if (!parent) return null;
+
+                      const isVertical = parent.x === node.x;
+                      const x1 = isVertical ? parent.x + NODE_W / 2 : parent.x + NODE_W;
+                      const y1 = isVertical ? parent.y + NODE_H : parent.y + NODE_H / 2;
+                      const x2 = isVertical ? node.x + NODE_W / 2 : node.x;
+                      const y2 = isVertical ? node.y : node.y + NODE_H / 2;
+
+                      const midX = (x1 + x2) / 2;
+                      const midY = (y1 + y2) / 2;
+                      const d = isVertical
+                        ? `M ${x1} ${y1} L ${x2} ${y2}`
+                        : `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`;
+
                       const onPath = activePath.has(node.id) && activePath.has(pid);
                       const risk = agentRiskMap.get(node.id) ?? { count: 0, topSev: "none" };
                       const dimmed =
@@ -524,24 +547,65 @@ export default function Scans() {
                       const strokeColor = onPath
                         ? "#f59e0b"
                         : dimmed
-                          ? "rgba(148,163,184,0.18)"
-                          : SEV_COLOR[risk.topSev] ?? "#475569";
+                          ? "rgba(148,163,184,0.2)"
+                          : SEV_COLOR[risk.topSev] ?? "#22c55e";
+
+                      const parentExec = execByAgent.get(pid);
+                      const metricNum = parentExec?.assets_discovered ?? 0;
+                      const badgeText = node.edgeLabel
+                        ? metricNum > 0
+                          ? `${metricNum} ${node.edgeLabel}`
+                          : node.edgeLabel
+                        : "";
 
                       return (
-                        <line
+                        <g
                           key={`${pid}-${node.id}`}
-                          x1={parent.x}
-                          y1={parent.y}
-                          x2={node.x}
-                          y2={node.y}
-                          stroke={strokeColor}
-                          strokeWidth={onPath ? 3 : 1.5}
-                          strokeOpacity={dimmed ? 0.3 : 0.85}
-                        />
+                          onClick={() => setSelectedAgentId(node.id)}
+                          style={{ cursor: "pointer", opacity: dimmed ? 0.25 : 1 }}
+                        >
+                          <path
+                            d={d}
+                            fill="none"
+                            stroke={strokeColor}
+                            strokeWidth={onPath ? 2.8 : 1.5}
+                            strokeOpacity={0.35}
+                          />
+                          <path
+                            d={d}
+                            fill="none"
+                            stroke={strokeColor}
+                            strokeWidth={onPath ? 2.8 : 1.5}
+                            className={flowPaused ? "flow-edge-paused" : "flow-edge-animated"}
+                          />
+                          {badgeText && (
+                            <g transform={`translate(${midX}, ${midY})`}>
+                              <rect
+                                x={-32}
+                                y={-10}
+                                width={64}
+                                height={20}
+                                rx={4}
+                                fill="var(--panel-subtle)"
+                                stroke="var(--line)"
+                                strokeWidth={1}
+                              />
+                              <text
+                                textAnchor="middle"
+                                dy="3.5"
+                                fontSize="9.5"
+                                fill="var(--text-secondary)"
+                              >
+                                {badgeText}
+                              </text>
+                            </g>
+                          )}
+                        </g>
                       );
                     }),
                   )}
 
+                  {/* Rectangular Agent Nodes */}
                   {AGENT_GRAPH.map((node, idx) => {
                     const risk = agentRiskMap.get(node.id) ?? { count: 0, topSev: "none" };
                     const isSelected = selectedAgentId === node.id;
@@ -549,66 +613,105 @@ export default function Scans() {
                     const dimmed =
                       !visibleByReplay ||
                       (highlightImportant && risk.topSev !== "critical" && risk.topSev !== "high");
-                    const color = SEV_COLOR[risk.topSev] ?? "#22c55e";
-                    const isDiamond = risk.topSev === "critical" || risk.topSev === "high";
+                    const accentColor = SEV_COLOR[risk.topSev] ?? "#22c55e";
+                    const findingLabel =
+                      risk.count === 0
+                        ? "No findings"
+                        : risk.count === 1
+                          ? "1 finding"
+                          : `${risk.count} findings`;
 
                     return (
                       <g
                         key={node.id}
                         transform={`translate(${node.x}, ${node.y})`}
                         onClick={() => setSelectedAgentId(node.id)}
-                        style={{ cursor: "pointer", opacity: dimmed ? 0.28 : 1 }}
+                        style={{ cursor: "pointer", opacity: dimmed ? 0.25 : 1 }}
                       >
-                        {isSelected && (
-                          <circle r={20} fill="none" stroke="#f59e0b" strokeWidth={2.5} />
-                        )}
-                        {isDiamond ? (
-                          <polygon
-                            points="0,-15 15,0 0,15 -15,0"
-                            fill="var(--panel)"
-                            stroke={color}
-                            strokeWidth={2.5}
-                          />
-                        ) : (
-                          <circle
-                            r={13}
-                            fill="var(--panel)"
-                            stroke={color}
-                            strokeWidth={2.5}
-                          />
-                        )}
-                        {risk.count > 0 && (
-                          <text
-                            textAnchor="middle"
-                            dy="4"
-                            fontSize="10"
-                            fontWeight="700"
-                            fill="var(--text)"
-                          >
-                            {risk.count}
-                          </text>
-                        )}
+                        <rect
+                          width={NODE_W}
+                          height={NODE_H}
+                          rx={6}
+                          fill="var(--panel)"
+                          stroke={isSelected ? "#f59e0b" : "var(--line)"}
+                          strokeWidth={isSelected ? 2 : 1}
+                        />
+                        <rect
+                          x={0}
+                          y={0}
+                          width={4}
+                          height={NODE_H}
+                          rx={2}
+                          fill={accentColor}
+                        />
+                        <rect
+                          x={10}
+                          y={11}
+                          width={24}
+                          height={16}
+                          rx={3}
+                          fill="var(--panel-subtle)"
+                          stroke="var(--line)"
+                          strokeWidth={0.75}
+                        />
                         <text
-                          y={28}
+                          x={22}
+                          y={22}
                           textAnchor="middle"
-                          fontSize="11"
-                          fontWeight={isSelected ? "700" : "500"}
-                          fill={isSelected ? "#facc15" : "var(--text-secondary)"}
+                          fontSize="8.5"
+                          fontWeight="700"
+                          fill={accentColor}
                         >
-                          {node.label}
+                          {node.id}
+                        </text>
+                        <text
+                          x={40}
+                          y={19}
+                          fontSize="11"
+                          fontWeight="600"
+                          fill="var(--text)"
+                        >
+                          {node.shortName}
+                        </text>
+                        <text
+                          x={40}
+                          y={33}
+                          fontSize="9.5"
+                          fill="var(--muted)"
+                        >
+                          {findingLabel}
                         </text>
                       </g>
                     );
                   })}
                 </svg>
-              </div>
-              <div className="network-legend">
-                <span><span className="legend-diamond" style={{ background: "#f87171" }} /> Critical</span>
-                <span><span className="legend-diamond" style={{ background: "#fb923c" }} /> High</span>
-                <span><span className="legend-dot" style={{ background: "#facc15" }} /> Medium</span>
-                <span><span className="legend-dot" style={{ background: "#60a5fa" }} /> Low or info</span>
-                <span><span className="legend-dot" style={{ background: "#22c55e" }} /> No findings</span>
-                <span className="muted">Number inside a node = findings. Select an agent to trace its path.</span>
+
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 12,
+                    padding: "8px 12px 0",
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <div className="network-legend" style={{ marginTop: 0 }}>
+                    <span><span className="legend-dot" style={{ background: "#f87171", borderRadius: 2 }} /> Critical</span>
+                    <span><span className="legend-dot" style={{ background: "#fb923c", borderRadius: 2 }} /> High</span>
+                    <span><span className="legend-dot" style={{ background: "#facc15", borderRadius: 2 }} /> Medium</span>
+                    <span><span className="legend-dot" style={{ background: "#60a5fa", borderRadius: 2 }} /> Low or info</span>
+                    <span><span className="legend-dot" style={{ background: "#22c55e", borderRadius: 2 }} /> No findings</span>
+                    <span className="muted">Select an agent or a flow line.</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-ghost btn-sm"
+                    onClick={() => setFlowPaused((p) => !p)}
+                  >
+                    {flowPaused ? "Resume flow" : "Pause flow"}
+                  </button>
+                </div>
               </div>
             </>
           ) : (
@@ -625,7 +728,9 @@ export default function Scans() {
                     className={`gantt-row${selectedAgentId === node.id ? " gantt-row-selected" : ""}`}
                     onClick={() => setSelectedAgentId(node.id)}
                   >
-                    <span style={{ fontSize: "0.8rem" }}>{node.label}</span>
+                    <span style={{ fontSize: "0.8rem" }}>
+                      {node.id} {node.shortName}
+                    </span>
                     <div className="gantt-track">
                       {visible > 0 && (
                         <div
@@ -725,7 +830,15 @@ export default function Scans() {
                     }}
                   >
                     <StatusBadge label={f.severity} />
-                    <span style={{ fontSize: "0.83rem", fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    <span
+                      style={{
+                        fontSize: "0.83rem",
+                        fontWeight: 500,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
                       {f.title}
                     </span>
                   </div>

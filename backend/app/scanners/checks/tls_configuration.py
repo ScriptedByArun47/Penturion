@@ -1,4 +1,4 @@
-"""A12 TLS Configuration Analysis agent."""
+"""A12 TLS Configuration Analysis agent with detailed handshake evidence."""
 
 from __future__ import annotations
 
@@ -126,8 +126,11 @@ class TLSConfigurationAgent:
                             ),
                             evidence={
                                 "url": url,
+                                "hostname": hostname,
+                                "port": port,
                                 "protocol_version": info.protocol_version,
                                 "cipher": info.cipher_name,
+                                "confidence": "high",
                             },
                             remediation="Disable TLS 1.0/1.1 and enforce TLS 1.2 or TLS 1.3.",
                         )
@@ -143,7 +146,11 @@ class TLSConfigurationAgent:
                                 description="The server TLS certificate is expired.",
                                 evidence={
                                     "url": url,
+                                    "hostname": hostname,
+                                    "port": port,
                                     "not_after": info.not_after.isoformat(),
+                                    "days_expired": abs(remaining_days),
+                                    "confidence": "high",
                                 },
                                 remediation="Renew and deploy a valid TLS certificate.",
                             )
@@ -158,8 +165,11 @@ class TLSConfigurationAgent:
                                 ),
                                 evidence={
                                     "url": url,
+                                    "hostname": hostname,
+                                    "port": port,
                                     "not_after": info.not_after.isoformat(),
                                     "days_remaining": remaining_days,
+                                    "confidence": "high",
                                 },
                                 remediation="Schedule certificate renewal before expiration.",
                             )

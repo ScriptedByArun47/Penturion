@@ -1,8 +1,15 @@
-"""A07 Directory Discovery agent."""
+"""A07 Directory Discovery agent with optional ffuf (-ac) and soft-404 Python fallback."""
 
 from __future__ import annotations
 
+import hashlib
+import json
+import shutil
+import subprocess
+import tempfile
 import time
+import uuid
+from pathlib import Path
 from typing import Callable
 from urllib.parse import urljoin, urlsplit
 
@@ -20,15 +27,28 @@ COMMON_PATHS: tuple[str, ...] = (
     "/robots.txt",
     "/sitemap.xml",
     "/api",
+    "/api/v1",
     "/admin",
     "/login",
+    "/dashboard",
+    "/graphql",
+    "/swagger",
+    "/swagger-ui.html",
+    "/openapi.json",
+    "/health",
+    "/metrics",
+    "/status",
+    "/.well-known/security.txt",
+    "/uploads",
+    "/backup",
+    "/dev",
 )
 
 DISCOVERED_STATUS_CODES = {200, 301, 302, 401, 403}
 
 
 class DirectoryDiscoveryAgent:
-    """Discover common application directories and paths on live hosts."""
+    """Discover application directories using ffuf (-ac) or soft-404-calibrated Python."""
 
     agent_id = "A07"
 
@@ -36,11 +56,133 @@ class DirectoryDiscoveryAgent:
         self,
         client_factory: Callable[[float], httpx.Client] | None = None,
         paths: tuple[str, ...] = COMMON_PATHS,
+        enable_external_tool: bool = True,
     ) -> None:
-        self._client_factory = client_factory or (
-            lambda timeout: create_pinned_client(timeout=timeout)
-        )
+        self._client_factory = client_factory
         self._paths = paths
+        self._enable_external_tool = enable_external_tool
+
+    def _run_ffuf(
+        self,
+        base_url: str,
+        context: AgentExecutionContext,
+        timeout_seconds: float,
+    ) -> list[AssetCandidate] | None:
+        """Run ffuf with -ac auto-calibration if installed; return None to fall back."""
+        ffuf_bin = shutil.which("ffuf")
+        if not ffuf_bin:
+            return None
+
+        clean_base = base_url.rstrip("/")
+        words = [p.lstrip("/") for p in self._paths if p.lstrip("/")]
+        if not words:
+            return []
+
+        with tempfile.TemporaryDirectory(prefix="penturion-ffuf-") as tmpdir:
+            wl_path = Path(tmpdir) / "words.txt"
+            out_path = Path(tmpdir) / "results.json"
+            wl_path.write_text("\n".join(words) + "\n", encoding="utf-8")
+
+            cmd = [
+                ffuf_bin,
+                "-u",
+                f"{clean_base}/FUZZ",
+                "-w",
+                str(wl_path),
+                "-ac",
+                "-mc",
+                "200,204,301,302,307,401,403",
+                "-t",
+                "10",
+                "-rate",
+                "15",
+                "-timeout",
+                "10",
+                "-of",
+                "json",
+                "-o",
+                str(out_path),
+                "-s",
+            ]
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=max(5.0, min(timeout_seconds, 60.0)),
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                return None
+
+            if proc.returncode != 0 or not out_path.is_file():
+                return None
+
+            try:
+                payload = json.loads(out_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return None
+
+            results = payload.get("results") or []
+            candidates: list[AssetCandidate] = []
+            for item in results:
+                if not isinstance(item, dict):
+                    continue
+                found_url = item.get("url")
+                if not isinstance(found_url, str) or not found_url:
+                    continue
+                try:
+                    validate_target_in_scope(
+                        found_url,
+                        context.authorized_value,
+                        context.target_type,
+                    )
+                except ScopeValidationError:
+                    continue
+
+                fuzz_word = item.get("input", {}).get("FUZZ", "")
+                candidates.append(
+                    AssetCandidate(
+                        value=found_url,
+                        asset_type="directory",
+                        metadata={
+                            "status_code": item.get("status"),
+                            "path": f"/{fuzz_word}" if fuzz_word else urlsplit(found_url).path,
+                            "content_length": item.get("length"),
+                            "source": "ffuf",
+                        },
+                    )
+                )
+            return candidates
+
+    def _baseline_soft404(
+        self,
+        client: httpx.Client,
+        base_url: str,
+        context: AgentExecutionContext,
+        hostname: str,
+        timeout: float,
+    ) -> tuple[int, str, int, str] | None:
+        """Probe a random nonexistent path to detect catch-all soft-404 responses."""
+        canary = urljoin(base_url, f"/.penturion-soft404-{uuid.uuid4().hex[:12]}")
+        try:
+            validate_target_in_scope(canary, context.authorized_value, context.target_type)
+        except ScopeValidationError:
+            return None
+        if not context.request_limiter.acquire(hostname, timeout=timeout):
+            return None
+        try:
+            resp = client.get(canary)
+            if resp.status_code in DISCOVERED_STATUS_CODES:
+                raw = resp.content or b""
+                ctype = resp.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+                digest = hashlib.sha256(raw).hexdigest()
+                return resp.status_code, digest, len(raw), ctype
+        except httpx.HTTPError:
+            return None
+        finally:
+            context.request_limiter.release(hostname)
+        return None
 
     def execute(self, context: AgentExecutionContext) -> AgentResult:
         if context.cancel_event.is_set():
@@ -56,10 +198,31 @@ class DirectoryDiscoveryAgent:
             candidates: list[AssetCandidate] = []
             seen: set[str] = set()
 
-            client = self._client_factory(per_request_timeout)
+            factory = self._client_factory or (
+                lambda timeout: create_pinned_client(timeout=timeout)
+            )
+            client = factory(per_request_timeout)
             try:
                 for base_url in base_urls:
+                    if context.cancel_event.is_set():
+                        raise AgentExecutionCancelled("Directory discovery was cancelled.")
+
+                    # Try ffuf (-ac) first when no custom client_factory is injected.
+                    if self._enable_external_tool and self._client_factory is None:
+                        remaining = max(1.0, deadline - time.monotonic())
+                        ffuf_hits = self._run_ffuf(base_url, context, remaining)
+                        if ffuf_hits is not None:
+                            for cand in ffuf_hits:
+                                if cand.value not in seen:
+                                    seen.add(cand.value)
+                                    candidates.append(cand)
+                            continue
+
                     hostname = urlsplit(base_url).hostname or ""
+                    soft404 = self._baseline_soft404(
+                        client, base_url, context, hostname, per_request_timeout
+                    )
+
                     for path in self._paths:
                         if context.cancel_event.is_set():
                             raise AgentExecutionCancelled(
@@ -93,6 +256,22 @@ class DirectoryDiscoveryAgent:
                         try:
                             response = client.get(probe_url)
                             if response.status_code in DISCOVERED_STATUS_CODES:
+                                raw = response.content or b""
+                                if soft404 is not None and response.status_code == soft404[0]:
+                                    base_status, base_hash, base_len, base_ctype = soft404
+                                    probe_hash = hashlib.sha256(raw).hexdigest()
+                                    probe_ctype = (
+                                        response.headers.get("content-type", "")
+                                        .split(";", 1)[0]
+                                        .strip()
+                                        .lower()
+                                    )
+                                    if probe_hash == base_hash or (
+                                        probe_ctype == base_ctype
+                                        and abs(len(raw) - base_len) <= 16
+                                    ):
+                                        continue
+
                                 seen.add(probe_url)
                                 candidates.append(
                                     AssetCandidate(
@@ -101,6 +280,8 @@ class DirectoryDiscoveryAgent:
                                         metadata={
                                             "status_code": response.status_code,
                                             "path": path,
+                                            "content_length": len(raw),
+                                            "source": "python",
                                         },
                                     )
                                 )

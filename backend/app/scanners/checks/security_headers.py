@@ -1,8 +1,9 @@
-"""A11 Security Headers Analysis agent."""
+"""A11 Security Headers Analysis agent with scheme/redirect filtering and rich evidence."""
 
 from __future__ import annotations
 
 from typing import Callable
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -35,9 +36,33 @@ class SecurityHeadersAgent:
             )
 
             findings: list[ScanFinding] = []
+            seen: set[tuple[str, str]] = set()
+
             for url, response in responses:
+                # Redirect stubs (3xx) typically omit application security headers.
+                if 300 <= response.status_code < 400:
+                    continue
+
+                parsed = urlsplit(url)
+                origin = f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+                is_https = parsed.scheme.lower() == "https"
+
+                present_headers = {
+                    h: response.headers.get(h)
+                    for h in SECURITY_HEADERS
+                    if h in response.headers
+                }
+
                 for header, (title, description) in SECURITY_HEADERS.items():
+                    # HSTS is only valid over HTTPS; flagging it on plain HTTP is a false positive.
+                    if header == "strict-transport-security" and not is_https:
+                        continue
+
                     if header not in response.headers:
+                        key = (origin, header)
+                        if key in seen:
+                            continue
+                        seen.add(key)
                         findings.append(
                             ScanFinding(
                                 title=title,
@@ -47,10 +72,13 @@ class SecurityHeadersAgent:
                                     "url": url,
                                     "missing_header": header,
                                     "http_status": response.status_code,
+                                    "content_type": response.headers.get("content-type", ""),
+                                    "present_security_headers": present_headers,
+                                    "confidence": "high",
                                 },
                                 remediation=(
-                                    f"Review whether the {header} header "
-                                    "should be configured for this application."
+                                    f"Configure the {header} response header "
+                                    "on production HTTP responses."
                                 ),
                             )
                         )
