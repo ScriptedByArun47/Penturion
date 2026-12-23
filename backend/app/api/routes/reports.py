@@ -9,6 +9,8 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_current_user
 from app.core.database import get_db
+from app.models.agent_execution import AgentExecution
+from app.models.authorization import AuthorizationRequest
 from app.models.finding import Finding
 from app.models.project import Project
 from app.models.scan import Scan
@@ -115,6 +117,21 @@ def download_report(
     )
 
     if format == "pdf":
+        auth_req = db.scalars(
+            select(AuthorizationRequest)
+            .where(
+                AuthorizationRequest.target_id == target.id,
+                AuthorizationRequest.status == "approved",
+            )
+            .order_by(AuthorizationRequest.reviewed_at.desc())
+        ).first()
+        executions = list(
+            db.scalars(
+                select(AgentExecution)
+                .where(AgentExecution.scan_id == scan.id)
+                .order_by(AgentExecution.agent_id.asc())
+            ).all()
+        )
         pdf_bytes = generate_scan_pdf_report(
             project_name=project.name,
             target_value=target.value,
@@ -124,6 +141,14 @@ def download_report(
             generated_at=scan.completed_at or scan.created_at,
             severity_counts=_severity_counts(findings),
             findings=findings,
+            scan_type=scan.scan_type,
+            audience=audience,
+            include_summary=include_summary,
+            include_scope=include_scope,
+            include_evidence=include_evidence,
+            authorization_scope=auth_req.requested_scope if auth_req else None,
+            authorization_expires_at=auth_req.expires_at if auth_req else None,
+            executions=executions,
         )
         return Response(
             content=pdf_bytes,

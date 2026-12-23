@@ -116,3 +116,10 @@ def test_list_and_download_reports(auth_client, target_id):
     assert dl_pdf.headers["content-type"] == "application/pdf"
     assert ".pdf" in dl_pdf.headers["content-disposition"]
     assert dl_pdf.content.startswith(b"%PDF-")
+    assert len(dl_pdf.content) > 1500
+
+    dl_pdf_exec = auth_client.get(
+        f"/api/v1/reports/{scan_id}/download?format=pdf&audience=executive&include_evidence=false"
+    )
+    assert dl_pdf_exec.status_code == 200
+    assert dl_pdf_exec.content.startswith(b"%PDF-")
