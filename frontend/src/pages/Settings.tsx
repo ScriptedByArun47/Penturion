@@ -1,32 +1,42 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useAuth } from "../auth/AuthContext";
+import { useTheme } from "../theme/ThemeContext";
+import { getUserSettings, updateUserSettings } from "../api/settings";
 import StatusBadge from "../components/common/StatusBadge";
+import ThemeToggle from "../components/common/ThemeToggle";
 
 const DEFAULT_BASE = import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000/api/v1";
-const SETTINGS_KEY = "penturion_scan_limits_v1";
 
 export default function Settings() {
   const { user, logout } = useAuth();
+  const { theme, setTheme } = useTheme();
+
   const [baseUrl, setBaseUrl] = useState(DEFAULT_BASE);
   const [status, setStatus] = useState("Checking...");
-  const [rps, setRps] = useState("10");
-  const [timeoutSec, setTimeoutSec] = useState("30");
-  const [retries, setRetries] = useState("2");
+  const [rps, setRps] = useState(10);
+  const [timeoutSec, setTimeoutSec] = useState(30);
+  const [retries, setRetries] = useState(2);
+  const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem(SETTINGS_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved) as { rps?: string; timeoutSec?: string; retries?: string };
-        if (parsed.rps) setRps(parsed.rps);
-        if (parsed.timeoutSec) setTimeoutSec(parsed.timeoutSec);
-        if (parsed.retries) setRetries(parsed.retries);
-      }
-    } catch {
-      /* ignore */
-    }
-  }, []);
+    let cancelled = false;
+    getUserSettings()
+      .then((s) => {
+        if (cancelled) return;
+        setTheme(s.appearance);
+        setRps(s.requests_per_second);
+        setTimeoutSec(s.http_timeout_seconds);
+        setRetries(s.retries);
+      })
+      .catch(() => {
+        /* fallback to defaults */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [setTheme]);
 
   useEffect(() => {
     fetch(baseUrl.replace(/\/api\/v1$/, "") + "/docs", { method: "HEAD" })
@@ -34,100 +44,132 @@ export default function Settings() {
       .catch(() => setStatus("Not reachable"));
   }, [baseUrl]);
 
-  const onSave = (e: FormEvent) => {
+  const onSave = async (e: FormEvent) => {
     e.preventDefault();
+    setSaving(true);
+    setNotice(null);
+    setError(null);
     try {
-      localStorage.setItem(SETTINGS_KEY, JSON.stringify({ rps, timeoutSec, retries }));
+      await updateUserSettings({
+        appearance: theme,
+        requests_per_second: rps,
+        http_timeout_seconds: timeoutSec,
+        retries,
+      });
       setNotice("Settings saved.");
-    } catch {
-      setNotice("Unable to persist settings in browser storage.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save settings.");
+    } finally {
+      setSaving(false);
     }
   };
 
   return (
-    <form onSubmit={onSave} style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+    <form onSubmit={onSave} style={{ display: "flex", flexDirection: "column", gap: 18 }}>
       <div className="page-header">
         <div>
           <h1 className="page-title">Settings</h1>
         </div>
+        <div className="page-actions">
+          <button type="submit" className="btn-primary" disabled={saving}>
+            {saving ? "Saving..." : "Save changes"}
+          </button>
+        </div>
       </div>
 
       {notice && <div className="notice" role="status">{notice}</div>}
+      {error && <div className="error" role="alert">{error}</div>}
 
-      <div className="card">
-        <div className="card-title-row">
-          <h2>API connection</h2>
-          <StatusBadge label={status} />
+      <div className="grid2">
+        <div className="card">
+          <h2>Appearance</h2>
+          <p className="muted" style={{ margin: "0 0 14px" }}>
+            Applies to every page on this device.
+          </p>
+          <ThemeToggle />
         </div>
-        <label className="field">
-          <span>Base URL</span>
-          <input
-            type="text"
-            value={baseUrl}
-            onChange={(e) => setBaseUrl(e.target.value)}
-          />
-        </label>
-      </div>
 
-      <div className="card">
-        <h2>Scan limits</h2>
-        <div className="grid3">
+        <div className="card">
+          <div className="card-title-row">
+            <h2>API connection</h2>
+            <StatusBadge label={status} />
+          </div>
           <label className="field">
-            <span>Requests per second</span>
+            <span>Base URL</span>
             <input
-              type="number"
-              min={1}
-              value={rps}
-              onChange={(e) => setRps(e.target.value)}
-            />
-          </label>
-          <label className="field">
-            <span>Timeout, seconds</span>
-            <input
-              type="number"
-              min={1}
-              value={timeoutSec}
-              onChange={(e) => setTimeoutSec(e.target.value)}
-            />
-          </label>
-          <label className="field">
-            <span>Retries</span>
-            <input
-              type="number"
-              min={0}
-              value={retries}
-              onChange={(e) => setRetries(e.target.value)}
+              type="text"
+              value={baseUrl}
+              onChange={(e) => setBaseUrl(e.target.value)}
             />
           </label>
         </div>
       </div>
 
-      <div className="card">
-        <h2>People</h2>
-        <div className="kv-row" style={{ borderBottom: 0, paddingTop: 4 }}>
-          <span>{user?.email ?? "Not signed in"}</span>
-          <StatusBadge label={user?.role ?? "User"} />
+      <div className="grid2">
+        <div className="card">
+          <h2>Scan limits</h2>
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <label className="field">
+              <span>Requests per second</span>
+              <input
+                type="number"
+                min={1}
+                max={500}
+                value={rps}
+                onChange={(e) => setRps(Number(e.target.value))}
+              />
+            </label>
+            <label className="field">
+              <span>HTTP timeout, seconds</span>
+              <input
+                type="number"
+                min={1}
+                max={300}
+                value={timeoutSec}
+                onChange={(e) => setTimeoutSec(Number(e.target.value))}
+              />
+            </label>
+            <label className="field">
+              <span>Retries</span>
+              <input
+                type="number"
+                min={0}
+                max={10}
+                value={retries}
+                onChange={(e) => setRetries(Number(e.target.value))}
+              />
+            </label>
+          </div>
         </div>
-        <div className="toolbar" style={{ marginTop: 12 }}>
-          <button
-            type="button"
-            className="btn-ghost"
-            onClick={() => setNotice("Reviewer invitations are managed by your administrator.")}
+
+        <div className="card">
+          <h2>Team and roles</h2>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              padding: "6px 0 16px",
+            }}
           >
-            Invite a reviewer
-          </button>
-          {user && (
-            <button type="button" className="btn-ghost" onClick={logout}>
-              Sign out
+            <span>{user?.email ?? "Not signed in"}</span>
+            <StatusBadge label={user?.role ?? "User"} />
+          </div>
+          <div className="toolbar">
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={() => setNotice("Reviewer invitations are managed by your administrator.")}
+            >
+              Invite reviewer
             </button>
-          )}
+            {user && (
+              <button type="button" className="btn-ghost" onClick={logout}>
+                Log out
+              </button>
+            )}
+          </div>
         </div>
-      </div>
-
-      <div style={{ display: "flex", justifyContent: "flex-end" }}>
-        <button type="submit" className="btn-primary">
-          Save changes
-        </button>
       </div>
     </form>
   );

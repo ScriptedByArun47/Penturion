@@ -11,9 +11,16 @@ import {
 } from "../api/authorization";
 import type { AuthorizationRequest, Target } from "../types";
 import StatusBadge from "../components/common/StatusBadge";
+import ThemeToggle from "../components/common/ThemeToggle";
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : "Something went wrong.";
+}
+
+function daysUntil(iso?: string | null): number | null {
+  if (!iso) return null;
+  const diff = new Date(iso).getTime() - Date.now();
+  return Math.max(0, Math.ceil(diff / (1000 * 60 * 60 * 24)));
 }
 
 export default function Authorization() {
@@ -24,24 +31,23 @@ export default function Authorization() {
   const [targets, setTargets] = useState<Target[]>([]);
   const [requests, setRequests] = useState<AuthorizationRequest[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [showNewForm, setShowNewForm] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  // Review form state
+  // New request form
+  const [targetId, setTargetId] = useState("");
+  const [evidence, setEvidence] = useState("");
+  const [scope, setScope] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  // Review checklist
   const [checkSigned, setCheckSigned] = useState(false);
   const [checkScope, setCheckScope] = useState(false);
   const [checkWindow, setCheckWindow] = useState(false);
   const [reviewReason, setReviewReason] = useState("");
   const [reviewing, setReviewing] = useState(false);
-
-  // New request form state
-  const [targetId, setTargetId] = useState("");
-  const [evidence, setEvidence] = useState("");
-  const [scope, setScope] = useState("");
-  const [submitting, setSubmitting] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -64,11 +70,7 @@ export default function Authorization() {
           const match = requestList.find((r) => r.target_id === requestedTargetId);
           if (match) return match.id;
         }
-        return (
-          requestList.find((r) => r.status === "pending")?.id ??
-          requestList[0]?.id ??
-          null
-        );
+        return requestList.find((r) => r.status === "pending")?.id ?? requestList[0]?.id ?? null;
       });
     } catch (err) {
       setError(errorMessage(err));
@@ -81,13 +83,10 @@ export default function Authorization() {
     void load();
   }, [load]);
 
-  const targetById = useMemo(() => {
-    const map = new Map<string, Target>();
-    for (const t of targets) {
-      map.set(t.id, t);
-    }
-    return map;
-  }, [targets]);
+  const targetById = useMemo(
+    () => new Map(targets.map((t) => [t.id, t])),
+    [targets],
+  );
 
   const selectedRequest = useMemo(
     () => requests.find((r) => r.id === selectedId) ?? null,
@@ -109,10 +108,9 @@ export default function Authorization() {
       });
       setRequests((prev) => [created, ...prev]);
       setSelectedId(created.id);
-      setShowNewForm(false);
       setEvidence("");
       setScope("");
-      setNotice("Authorization request submitted. It is awaiting review.");
+      setNotice("Authorization request submitted.");
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -123,7 +121,7 @@ export default function Authorization() {
   const onReview = async (status: "approved" | "rejected") => {
     if (!selectedRequest) return;
     if (!reviewReason.trim()) {
-      setError("Please enter a review reason before submitting.");
+      setError("Review reason is required.");
       return;
     }
     setReviewing(true);
@@ -149,23 +147,25 @@ export default function Authorization() {
   };
 
   const onRevoke = async (request: AuthorizationRequest) => {
-    if (
-      !window.confirm(
-        "Revoke this authorization? Any further scans for this target will be denied.",
-      )
-    ) {
-      return;
-    }
+    if (!window.confirm("Revoke this authorization?")) return;
     setError(null);
     setNotice(null);
     try {
       await revokeAuthorizationRequest(request.id);
-      setNotice("Authorization has been revoked.");
+      setNotice("Authorization revoked.");
       await load();
     } catch (err) {
       setError(errorMessage(err));
     }
   };
+
+  const approvedCount = requests.filter((r) => r.status === "approved").length;
+  const pendingCount = requests.filter((r) => r.status === "pending").length;
+  const nextExpiry = requests
+    .filter((r) => r.status === "approved")
+    .map((r) => daysUntil(r.expires_at))
+    .filter((d): d is number => d !== null)
+    .sort((a, b) => a - b)[0];
 
   if (loading) {
     return (
@@ -179,7 +179,25 @@ export default function Authorization() {
     <>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Permission to test</h1>
+          <h1 className="page-title">Authorization</h1>
+        </div>
+        <div className="page-actions">
+          <ThemeToggle />
+        </div>
+      </div>
+
+      <div className="grid3">
+        <div className="kpi-card">
+          <span className="kpi-label">Approved</span>
+          <span className="kpi-value kpi-value-approved">{approvedCount}</span>
+        </div>
+        <div className="kpi-card">
+          <span className="kpi-label">Pending</span>
+          <span className="kpi-value kpi-value-medium">{pendingCount}</span>
+        </div>
+        <div className="kpi-card">
+          <span className="kpi-label">Days until next expiry</span>
+          <span className="kpi-value">{nextExpiry ?? "—"}</span>
         </div>
       </div>
 
@@ -188,106 +206,108 @@ export default function Authorization() {
 
       <div className="grid-2-1">
         <div className="card">
-          {showNewForm || !selectedRequest ? (
-            <>
-              <div className="card-title-row">
-                <h2>New authorization request</h2>
-                {selectedRequest && (
-                  <button
-                    type="button"
-                    className="btn-ghost btn-sm"
-                    onClick={() => setShowNewForm(false)}
-                  >
-                    Back to review
-                  </button>
-                )}
-              </div>
-              {targets.length === 0 ? (
-                <div className="empty">Add a target first, then request authorization for it.</div>
-              ) : (
-                <form onSubmit={onCreate} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-                  <label className="field">
-                    <span>Target</span>
-                    <select value={targetId} onChange={(e) => setTargetId(e.target.value)}>
-                      {targets.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.value} ({t.target_type})
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="field">
-                    <span>Scope</span>
-                    <input
-                      value={scope}
-                      onChange={(e) => setScope(e.target.value)}
-                      placeholder="example.com/*"
-                      maxLength={10000}
-                      required
-                    />
-                  </label>
-                  <label className="field">
-                    <span>Evidence reference</span>
-                    <input
-                      value={evidence}
-                      onChange={(e) => setEvidence(e.target.value)}
-                      placeholder="signed-scope.pdf"
-                      maxLength={500}
-                      required
-                    />
-                  </label>
-                  <div className="toolbar">
-                    <button type="submit" disabled={submitting}>
-                      {submitting ? "Submitting..." : "Submit request"}
-                    </button>
-                  </div>
-                </form>
-              )}
-            </>
+          <h2>Requests</h2>
+          {requests.length === 0 ? (
+            <div className="empty">No authorization requests yet.</div>
           ) : (
-            <>
-              <div className="card-title-row">
-                <h2>
-                  Request: {targetById.get(selectedRequest.target_id)?.value ?? selectedRequest.target_id}
-                </h2>
-                <StatusBadge
-                  label={
-                    selectedRequest.status === "pending"
-                      ? "Awaiting review"
-                      : selectedRequest.status
-                  }
+            <div className="table-wrap" style={{ marginBottom: 20 }}>
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Target</th>
+                    <th>Status</th>
+                    <th>Evidence</th>
+                    <th>Requested</th>
+                    <th>Expires</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {requests.map((r) => {
+                    const targetVal = targetById.get(r.target_id)?.value ?? r.target_id;
+                    return (
+                      <tr
+                        key={r.id}
+                        className={r.id === selectedId ? "row-selected" : undefined}
+                        onClick={() => setSelectedId(r.id)}
+                        style={{ cursor: "pointer" }}
+                      >
+                        <td><strong>{targetVal}</strong></td>
+                        <td><StatusBadge label={r.status} /></td>
+                        <td className="muted">{r.evidence_reference}</td>
+                        <td className="muted mono">{r.created_at.slice(0, 10)}</td>
+                        <td className="muted mono">
+                          {r.expires_at ? r.expires_at.slice(0, 10) : "Not set"}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <h2 style={{ marginTop: 8 }}>New request</h2>
+          {targets.length === 0 ? (
+            <div className="empty">Add a target first to request authorization.</div>
+          ) : (
+            <form onSubmit={onCreate} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div className="grid3">
+                <select value={targetId} onChange={(e) => setTargetId(e.target.value)} aria-label="Target">
+                  {targets.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.value}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  value={evidence}
+                  onChange={(e) => setEvidence(e.target.value)}
+                  placeholder="Evidence file or ID (e.g. signed-scope.pdf)"
+                  maxLength={500}
+                  required
+                />
+                <input
+                  value={scope}
+                  onChange={(e) => setScope(e.target.value)}
+                  placeholder="Scope (e.g. example.com/*)"
+                  maxLength={10000}
+                  required
                 />
               </div>
+              <div className="toolbar">
+                <input
+                  type="file"
+                  aria-label="Attach evidence file name"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) setEvidence(file.name);
+                  }}
+                  style={{ fontSize: "0.78rem", padding: "5px 8px" }}
+                />
+                <button type="submit" disabled={submitting}>
+                  {submitting ? "Submitting..." : "Request authorization"}
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
 
-              <div className="kv-row">
-                <span className="kv-label">Requested by</span>
-                <span className="kv-value">{selectedRequest.requested_by}</span>
-              </div>
-              <div className="kv-row">
-                <span className="kv-label">Scope</span>
-                <span className="kv-value mono">{selectedRequest.requested_scope}</span>
-              </div>
-              <div className="kv-row">
-                <span className="kv-label">Evidence</span>
-                <span className="kv-value" style={{ color: "var(--accent)" }}>
-                  {selectedRequest.evidence_reference}
-                </span>
-              </div>
-              <div className="kv-row">
-                <span className="kv-label">Testing window</span>
-                <span className="kv-value">
-                  {selectedRequest.expires_at
-                    ? `Expires ${selectedRequest.expires_at.slice(0, 10)}`
-                    : "Not provided"}
-                </span>
-              </div>
+        <div className="card">
+          <h2>
+            Review:{" "}
+            {selectedRequest
+              ? targetById.get(selectedRequest.target_id)?.value ?? selectedRequest.target_id
+              : "—"}
+          </h2>
 
-              {selectedRequest.review_reason && (
-                <div className="kv-row">
-                  <span className="kv-label">Review reason</span>
-                  <span className="kv-value">{selectedRequest.review_reason}</span>
-                </div>
-              )}
+          {!selectedRequest ? (
+            <div className="empty">Select a request to review.</div>
+          ) : (
+            <>
+              <div className="muted" style={{ marginBottom: 10 }}>
+                Status: <StatusBadge label={selectedRequest.status} /> · Scope:{" "}
+                <span className="mono">{selectedRequest.requested_scope}</span>
+              </div>
 
               {isReviewer && selectedRequest.status === "pending" && (
                 <>
@@ -298,7 +318,7 @@ export default function Authorization() {
                         checked={checkSigned}
                         onChange={(e) => setCheckSigned(e.target.checked)}
                       />
-                      <span>The asset owner signed the document</span>
+                      <span>Signed permission from the owner</span>
                     </label>
                     <label className="check-item">
                       <input
@@ -306,7 +326,7 @@ export default function Authorization() {
                         checked={checkScope}
                         onChange={(e) => setCheckScope(e.target.checked)}
                       />
-                      <span>The scope matches the document</span>
+                      <span>Scope matches the document</span>
                     </label>
                     <label className="check-item">
                       <input
@@ -314,20 +334,18 @@ export default function Authorization() {
                         checked={checkWindow}
                         onChange={(e) => setCheckWindow(e.target.checked)}
                       />
-                      <span>A testing window and contact are recorded</span>
+                      <span>Testing window and contact recorded</span>
                     </label>
                   </div>
 
-                  <label className="field" style={{ marginBottom: 16 }}>
-                    <span>Review reason</span>
-                    <input
-                      value={reviewReason}
-                      onChange={(e) => setReviewReason(e.target.value)}
-                      placeholder="Required"
-                    />
-                  </label>
+                  <input
+                    value={reviewReason}
+                    onChange={(e) => setReviewReason(e.target.value)}
+                    placeholder="Review reason (required)"
+                    style={{ width: "100%", marginBottom: 12 }}
+                  />
 
-                  <div className="toolbar">
+                  <div className="toolbar" style={{ marginBottom: 12 }}>
                     <button
                       type="button"
                       className="btn-primary"
@@ -338,18 +356,24 @@ export default function Authorization() {
                     </button>
                     <button
                       type="button"
-                      className="btn-ghost"
+                      className="btn-danger"
                       disabled={reviewing}
                       onClick={() => void onReview("rejected")}
                     >
                       Reject
                     </button>
                   </div>
+                  <p className="muted" style={{ margin: 0, fontSize: "0.78rem" }}>
+                    The reviewer must be a different person from the requester.
+                  </p>
                 </>
               )}
 
               {isReviewer && selectedRequest.status === "approved" && (
-                <div className="toolbar" style={{ marginTop: 18 }}>
+                <div style={{ marginTop: 12 }}>
+                  <p className="muted" style={{ margin: "0 0 12px" }}>
+                    Approved reason: {selectedRequest.review_reason ?? "—"}
+                  </p>
                   <button
                     type="button"
                     className="btn-danger"
@@ -359,60 +383,17 @@ export default function Authorization() {
                   </button>
                 </div>
               )}
+
+              {(!isReviewer ||
+                (selectedRequest.status !== "pending" && selectedRequest.status !== "approved")) && (
+                <p className="muted" style={{ margin: "12px 0 0" }}>
+                  {selectedRequest.review_reason
+                    ? `Review note: ${selectedRequest.review_reason}`
+                    : "Awaiting reviewer decision."}
+                </p>
+              )}
             </>
           )}
-        </div>
-
-        <div className="card">
-          <h2>History</h2>
-          {requests.length === 0 ? (
-            <div className="empty" style={{ padding: "12px 0" }}>
-              No requests yet.
-            </div>
-          ) : (
-            <div className="list-rows" style={{ marginBottom: 16 }}>
-              {requests.map((r) => {
-                const targetVal = targetById.get(r.target_id)?.value ?? r.target_id;
-                const isSelected = r.id === selectedId && !showNewForm;
-                return (
-                  <div
-                    key={r.id}
-                    onClick={() => {
-                      setSelectedId(r.id);
-                      setShowNewForm(false);
-                    }}
-                    style={{
-                      padding: "10px 8px",
-                      borderRadius: 10,
-                      cursor: "pointer",
-                      background: isSelected ? "var(--panel-subtle)" : "transparent",
-                      borderBottom: "1px solid var(--line-soft)",
-                    }}
-                  >
-                    <div className="card-title-row" style={{ marginBottom: 4 }}>
-                      <span style={{ fontWeight: 600, fontSize: "0.9rem" }}>{targetVal}</span>
-                      <StatusBadge label={r.status} />
-                    </div>
-                    <div className="muted" style={{ fontSize: "0.8rem" }}>
-                      {r.review_reason
-                        ? `${r.review_reason}${r.expires_at ? ` Expires ${r.expires_at.slice(0, 10)}.` : ""}`
-                        : r.expires_at
-                          ? `Expires ${r.expires_at.slice(0, 10)}.`
-                          : `Requested ${r.created_at.slice(0, 10)}`}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          <button
-            type="button"
-            className="btn-ghost btn-block"
-            onClick={() => setShowNewForm(true)}
-          >
-            New request
-          </button>
         </div>
       </div>
     </>

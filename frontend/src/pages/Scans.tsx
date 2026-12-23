@@ -1,31 +1,68 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { useSearchParams } from "react-router-dom";
-import { createScan, getScan, listScanExecutions, listScans } from "../api/scans";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import {
+  cancelScan,
+  createScan,
+  getScan,
+  listScanExecutions,
+  listScans,
+} from "../api/scans";
 import { listFindings } from "../api/findings";
 import { listProjects } from "../api/projects";
 import { listTargets } from "../api/targets";
 import { listAuthorizationRequests } from "../api/authorization";
 import type { AgentExecution, AuthorizationRequest, Finding, Scan, Target } from "../types";
 import StatusBadge from "../components/common/StatusBadge";
+import ThemeToggle from "../components/common/ThemeToggle";
 
-const AGENTS: { id: string; label: string; fullName: string }[] = [
-  { id: "A01", label: "A01 Subdomains", fullName: "Subdomain discovery" },
-  { id: "A02", label: "A02 DNS", fullName: "DNS enumeration" },
-  { id: "A03", label: "A03 Live hosts", fullName: "Live host discovery" },
-  { id: "A04", label: "A04 Ports", fullName: "Port scanning" },
-  { id: "A05", label: "A05 Crawl", fullName: "Web crawling" },
-  { id: "A06", label: "A06 Tech", fullName: "Tech fingerprinting" },
-  { id: "A07", label: "A07 Directories", fullName: "Directory discovery" },
-  { id: "A11", label: "A11 Headers", fullName: "Security headers" },
-  { id: "A12", label: "A12 TLS", fullName: "TLS configuration" },
-  { id: "A16", label: "A16 Methods", fullName: "HTTP methods" },
-  { id: "A08", label: "A08 Files", fullName: "Sensitive files" },
-  { id: "A09", label: "A09 JavaScript", fullName: "JS discovery" },
-  { id: "A13", label: "A13 CVE", fullName: "CVE detection" },
-  { id: "A14", label: "A14 Disclosure", fullName: "Info disclosure" },
-  { id: "A15", label: "A15 Cookies", fullName: "Cookie security" },
-  { id: "A10", label: "A10 Secrets", fullName: "Secret analysis" },
+interface AgentNodeDef {
+  id: string;
+  label: string;
+  fullName: string;
+  x: number;
+  y: number;
+  parents: string[];
+  scannerKeys: string[];
+}
+
+const AGENT_GRAPH: AgentNodeDef[] = [
+  { id: "A01", label: "A01 Subdomains", fullName: "Subdomain Discovery", x: 75, y: 175, parents: [], scannerKeys: ["a01", "subdomain"] },
+  { id: "A02", label: "A02 DNS", fullName: "DNS Enumeration", x: 165, y: 175, parents: ["A01"], scannerKeys: ["a02", "dns"] },
+  { id: "A03", label: "A03 Live hosts", fullName: "Live Host Discovery", x: 255, y: 175, parents: ["A02"], scannerKeys: ["a03", "live"] },
+
+  { id: "A04", label: "A04 Ports", fullName: "Port Scanning", x: 390, y: 60, parents: ["A03"], scannerKeys: ["a04", "port"] },
+  { id: "A05", label: "A05 Crawl", fullName: "Web Crawling", x: 390, y: 120, parents: ["A03"], scannerKeys: ["a05", "crawl"] },
+  { id: "A06", label: "A06 Tech", fullName: "Tech Fingerprinting", x: 390, y: 180, parents: ["A03"], scannerKeys: ["a06", "tech"] },
+  { id: "A07", label: "A07 Directories", fullName: "Directory Discovery", x: 390, y: 240, parents: ["A03"], scannerKeys: ["a07", "dir"] },
+  { id: "A11", label: "A11 Headers", fullName: "Security Headers", x: 390, y: 300, parents: ["A03"], scannerKeys: ["a11", "header"] },
+  { id: "A12", label: "A12 TLS", fullName: "TLS Configuration", x: 390, y: 355, parents: ["A03"], scannerKeys: ["a12", "tls", "ssl"] },
+  { id: "A16", label: "A16 Methods", fullName: "HTTP Methods", x: 390, y: 410, parents: ["A03"], scannerKeys: ["a16", "method"] },
+
+  { id: "A08", label: "A08 Files", fullName: "Sensitive Files", x: 560, y: 75, parents: ["A05"], scannerKeys: ["a08", "file", "backup"] },
+  { id: "A09", label: "A09 JavaScript", fullName: "JS Discovery", x: 560, y: 135, parents: ["A05"], scannerKeys: ["a09", "js", "javascript"] },
+  { id: "A13", label: "A13 CVE", fullName: "CVE Detection", x: 560, y: 195, parents: ["A06"], scannerKeys: ["a13", "cve"] },
+  { id: "A14", label: "A14 Disclosure", fullName: "Info Disclosure", x: 560, y: 255, parents: ["A05"], scannerKeys: ["a14", "disclosure"] },
+  { id: "A15", label: "A15 Cookies", fullName: "Cookie Security", x: 560, y: 315, parents: ["A11"], scannerKeys: ["a15", "cookie"] },
+
+  { id: "A10", label: "A10 Secrets", fullName: "Secret Analysis", x: 705, y: 135, parents: ["A09"], scannerKeys: ["a10", "secret"] },
 ];
+
+const SEV_RANK: Record<string, number> = {
+  critical: 4,
+  high: 3,
+  medium: 2,
+  low: 1,
+  informational: 0,
+};
+
+const SEV_COLOR: Record<string, string> = {
+  critical: "#f87171",
+  high: "#fb923c",
+  medium: "#facc15",
+  low: "#60a5fa",
+  informational: "#60a5fa",
+  none: "#22c55e",
+};
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : "Something went wrong.";
@@ -33,12 +70,24 @@ function errorMessage(err: unknown): string {
 
 function formatClock(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
-  const mins = Math.floor(s / 60);
-  const rem = s % 60;
-  return `${String(mins).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+  return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+}
+
+function traceAncestors(nodeId: string): Set<string> {
+  const visited = new Set<string>();
+  const stack = [nodeId];
+  while (stack.length > 0) {
+    const curr = stack.pop()!;
+    if (visited.has(curr)) continue;
+    visited.add(curr);
+    const def = AGENT_GRAPH.find((n) => n.id === curr);
+    if (def) stack.push(...def.parents);
+  }
+  return visited;
 }
 
 export default function Scans() {
+  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const requestedTargetId = searchParams.get("target");
 
@@ -52,16 +101,19 @@ export default function Scans() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const [selectedRequestId, setSelectedRequestId] = useState<string>("");
+  const [selectedRequestId, setSelectedRequestId] = useState("");
   const [scanType, setScanType] = useState<"web" | "full">("full");
 
   const [selectedScanId, setSelectedScanId] = useState<string | null>(null);
   const [selectedScan, setSelectedScan] = useState<Scan | null>(null);
   const [scanFindings, setScanFindings] = useState<Finding[]>([]);
   const [scanExecutions, setScanExecutions] = useState<AgentExecution[]>([]);
-  const [selectedAgentId, setSelectedAgentId] = useState<string>("A04");
-  const [replayPct, setReplayPct] = useState<number>(100);
-  const [replaying, setReplaying] = useState<boolean>(false);
+
+  const [viewMode, setViewMode] = useState<"network" | "timeline">("network");
+  const [highlightImportant, setHighlightImportant] = useState(false);
+  const [selectedAgentId, setSelectedAgentId] = useState<string>("A08");
+  const [replayPct, setReplayPct] = useState(100);
+  const [replaying, setReplaying] = useState(false);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -76,7 +128,6 @@ export default function Scans() {
         projectList.map((p) => listTargets(p.id).catch(() => [] as Target[])),
       );
       const allTargets = targetLists.flat();
-
       setScans(scanList);
       setTargets(allTargets);
       setRequests(requestList);
@@ -89,11 +140,9 @@ export default function Scans() {
         }
         return prev && approved.some((r) => r.id === prev) ? prev : approved[0]?.id ?? "";
       });
-
-      setSelectedScanId((prev) => {
-        if (prev && scanList.some((s) => s.id === prev)) return prev;
-        return scanList[0]?.id ?? null;
-      });
+      setSelectedScanId((prev) =>
+        prev && scanList.some((s) => s.id === prev) ? prev : scanList[0]?.id ?? null,
+      );
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -105,7 +154,6 @@ export default function Scans() {
     void loadData();
   }, [loadData]);
 
-  // Load details for the currently selected scan
   useEffect(() => {
     if (!selectedScanId) {
       setSelectedScan(null);
@@ -133,7 +181,6 @@ export default function Scans() {
     };
   }, [selectedScanId]);
 
-  // Poll every 5s while any scan is queued or running
   const hasActiveScan = useMemo(
     () => scans.some((s) => s.status === "queued" || s.status === "running"),
     [scans],
@@ -142,9 +189,7 @@ export default function Scans() {
   useEffect(() => {
     if (!hasActiveScan) return;
     const timer = window.setInterval(() => {
-      void listScans()
-        .then((updated) => setScans(updated))
-        .catch(() => {});
+      void listScans().then(setScans).catch(() => {});
       if (selectedScanId) {
         void Promise.all([
           getScan(selectedScanId),
@@ -162,7 +207,6 @@ export default function Scans() {
     return () => window.clearInterval(timer);
   }, [hasActiveScan, selectedScanId]);
 
-  // Replay animation
   useEffect(() => {
     if (!replaying) return;
     const timer = window.setInterval(() => {
@@ -171,9 +215,9 @@ export default function Scans() {
           setReplaying(false);
           return 100;
         }
-        return Math.min(100, prev + 5);
+        return Math.min(100, prev + 6);
       });
-    }, 120);
+    }, 110);
     return () => window.clearInterval(timer);
   }, [replaying]);
 
@@ -181,37 +225,69 @@ export default function Scans() {
     () => requests.filter((r) => r.status === "approved"),
     [requests],
   );
+  const targetMap = useMemo(
+    () => new Map(targets.map((t) => [t.id, t.value])),
+    [targets],
+  );
+  const execByAgent = useMemo(
+    () => new Map(scanExecutions.map((e) => [e.agent_id, e])),
+    [scanExecutions],
+  );
 
-  const targetValueMap = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const t of targets) {
-      map.set(t.id, t.value);
+  const findingsByAgent = useMemo(() => {
+    const map = new Map<string, Finding[]>();
+    for (const node of AGENT_GRAPH) map.set(node.id, []);
+    for (const f of scanFindings) {
+      const sn = f.scanner_name.toLowerCase();
+      const matched = AGENT_GRAPH.find((n) => n.scannerKeys.some((k) => sn.includes(k)));
+      if (matched) {
+        map.get(matched.id)!.push(f);
+      }
     }
     return map;
-  }, [targets]);
+  }, [scanFindings]);
+
+  const agentRiskMap = useMemo(() => {
+    const map = new Map<string, { count: number; topSev: string }>();
+    for (const node of AGENT_GRAPH) {
+      const list = findingsByAgent.get(node.id) ?? [];
+      const ex = execByAgent.get(node.id);
+      const count = Math.max(list.length, ex?.findings_count ?? 0);
+      let topSev = "none";
+      let best = -1;
+      for (const f of list) {
+        const r = SEV_RANK[f.severity.toLowerCase()] ?? 0;
+        if (r > best) {
+          best = r;
+          topSev = f.severity.toLowerCase();
+        }
+      }
+      if (topSev === "none" && count > 0) topSev = "medium";
+      map.set(node.id, { count, topSev });
+    }
+    return map;
+  }, [findingsByAgent, execByAgent]);
+
+  const activePath = useMemo(() => traceAncestors(selectedAgentId), [selectedAgentId]);
 
   const onStartScan = async (e: FormEvent) => {
     e.preventDefault();
     if (!selectedRequestId) return;
     const authReq = approvedRequests.find((r) => r.id === selectedRequestId);
-    if (!authReq) {
-      setError("Please select a valid approved authorization.");
-      return;
-    }
-
+    if (!authReq) return;
     setCreating(true);
     setError(null);
     setNotice(null);
     try {
-      const newScan = await createScan({
+      const created = await createScan({
         target_id: authReq.target_id,
         authorization_request_id: authReq.id,
         scan_type: scanType,
       });
-      setScans((prev) => [newScan, ...prev]);
-      setSelectedScanId(newScan.id);
+      setScans((prev) => [created, ...prev]);
+      setSelectedScanId(created.id);
       setShowNewScan(false);
-      setNotice(`Scan queued (${newScan.id.slice(0, 8)}).`);
+      setNotice(`Scan queued (${created.id.slice(0, 8)}).`);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -219,54 +295,56 @@ export default function Scans() {
     }
   };
 
-  const execByAgent = useMemo(() => {
-    const map = new Map<string, AgentExecution>();
-    for (const ex of scanExecutions) {
-      map.set(ex.agent_id, ex);
+  const onCancelScan = async () => {
+    if (!selectedScan) return;
+    try {
+      const updated = await cancelScan(selectedScan.id);
+      setSelectedScan(updated);
+      setScans((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+      setNotice("Scan cancellation requested.");
+    } catch (err) {
+      setError(errorMessage(err));
     }
-    return map;
-  }, [scanExecutions]);
+  };
 
-  const timelineMeta = useMemo(() => {
-    const startedTimes = scanExecutions
-      .map((e) => (e.started_at ? new Date(e.started_at).getTime() : null))
-      .filter((t): t is number => t !== null);
-    const completedTimes = scanExecutions
-      .map((e) => (e.completed_at ? new Date(e.completed_at).getTime() : null))
-      .filter((t): t is number => t !== null);
+  const criticalCount = scanFindings.filter((f) => f.severity.toLowerCase() === "critical").length;
+  const highCount = scanFindings.filter((f) => f.severity.toLowerCase() === "high").length;
+  const doneAgents = scanExecutions.filter((e) => e.status === "completed").length;
+  const totalDurationSec = useMemo(() => {
+    if (selectedScan?.started_at && selectedScan?.completed_at) {
+      return Math.max(
+        1,
+        Math.round(
+          (new Date(selectedScan.completed_at).getTime() -
+            new Date(selectedScan.started_at).getTime()) /
+            1000,
+        ),
+      );
+    }
+    const sumMs = scanExecutions.reduce((acc, e) => acc + (e.duration_ms ?? 0), 0);
+    return Math.round(sumMs / 1000);
+  }, [selectedScan, scanExecutions]);
 
-    const scanStart = selectedScan?.started_at
-      ? new Date(selectedScan.started_at).getTime()
-      : startedTimes.length > 0
-        ? Math.min(...startedTimes)
-        : 0;
-    const scanEnd = selectedScan?.completed_at
-      ? new Date(selectedScan.completed_at).getTime()
-      : completedTimes.length > 0
-        ? Math.max(...completedTimes)
-        : scanStart + 102000;
+  const selectedNode = AGENT_GRAPH.find((n) => n.id === selectedAgentId) ?? AGENT_GRAPH[0];
+  const selectedNodeExec = execByAgent.get(selectedNode.id);
+  const selectedNodeFindings = findingsByAgent.get(selectedNode.id) ?? [];
 
-    const totalMs = Math.max(1000, scanEnd - scanStart);
-    return {
-      scanStart,
-      totalMs,
-      totalSec: Math.round(totalMs / 1000),
-    };
-  }, [scanExecutions, selectedScan]);
-
-  const selectedAgent = AGENTS.find((a) => a.id === selectedAgentId) ?? AGENTS[0];
-  const selectedAgentExec = execByAgent.get(selectedAgent.id);
-
-  const completedCount = scanExecutions.filter((e) => e.status === "completed").length;
-  const currentElapsedSec = Math.round((timelineMeta.totalSec * replayPct) / 100);
-  const currentTargetName = selectedScan
-    ? targetValueMap.get(selectedScan.target_id) ?? selectedScan.target_id
-    : null;
+  const importantFinds = useMemo(
+    () =>
+      [...scanFindings]
+        .sort(
+          (a, b) =>
+            (SEV_RANK[b.severity.toLowerCase()] ?? 0) -
+            (SEV_RANK[a.severity.toLowerCase()] ?? 0),
+        )
+        .slice(0, 5),
+    [scanFindings],
+  );
 
   if (loading) {
     return (
       <div className="card">
-        <div className="empty">Loading scans...</div>
+        <div className="empty">Loading execution explorer...</div>
       </div>
     );
   }
@@ -275,42 +353,48 @@ export default function Scans() {
     <>
       <div className="page-header">
         <div>
-          <h1 className="page-title">
-            {selectedScan
-              ? `${selectedScan.status === "running" ? "Scanning" : "Scan"} ${currentTargetName}`
-              : "Scans"}
-          </h1>
+          <h1 className="page-title">Execution explorer</h1>
           <p className="page-subtitle">
             {selectedScan
-              ? `${selectedScan.id.slice(0, 8)} · ${
-                  selectedScan.scan_type === "full" ? "Full profile" : "Web profile"
-                } · ${completedCount || scanExecutions.length} of 16 agents · ${formatClock(
-                  timelineMeta.totalSec,
-                )}`
-              : "Launch and monitor authorized 16-agent security scans."}
+              ? `Scan ${selectedScan.id.slice(0, 8)} · ${
+                  targetMap.get(selectedScan.target_id) ?? selectedScan.target_id
+                } · ${selectedScan.status}`
+              : "Launch and inspect 16-agent execution graphs."}
           </p>
         </div>
         <div className="page-actions">
-          {scans.length > 1 && (
+          {scans.length > 0 && (
             <select
               value={selectedScanId ?? ""}
               onChange={(e) => setSelectedScanId(e.target.value)}
               aria-label="Select scan"
-              style={{ borderRadius: 9999 }}
             >
               {scans.map((s) => (
                 <option key={s.id} value={s.id}>
-                  {targetValueMap.get(s.target_id) ?? s.target_id} ({s.id.slice(0, 8)} · {s.status})
+                  {s.id.slice(0, 8)} · {targetMap.get(s.target_id) ?? s.target_id} ({s.status})
                 </option>
               ))}
             </select>
           )}
           <button
             type="button"
-            className={showNewScan ? "btn-ghost" : "btn-primary"}
+            className={highlightImportant ? "btn-primary" : "btn-ghost"}
+            onClick={() => setHighlightImportant((v) => !v)}
+          >
+            Highlight important only
+          </button>
+          <ThemeToggle />
+          {selectedScan && (selectedScan.status === "queued" || selectedScan.status === "running") && (
+            <button type="button" className="btn-danger" onClick={() => void onCancelScan()}>
+              Stop scan
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn-primary"
             onClick={() => setShowNewScan((v) => !v)}
           >
-            {showNewScan ? "Close form" : "New scan"}
+            New scan
           </button>
         </div>
       </div>
@@ -324,33 +408,29 @@ export default function Scans() {
                 <select
                   value={selectedRequestId}
                   onChange={(e) => setSelectedRequestId(e.target.value)}
-                  aria-label="Approved authorization target"
                   disabled={creating}
                   style={{ flex: 1, minWidth: 240 }}
                 >
                   {approvedRequests.map((req) => (
                     <option key={req.id} value={req.id}>
-                      {targetValueMap.get(req.target_id) ?? req.target_id} — {req.requested_scope}
+                      {targetMap.get(req.target_id) ?? req.target_id} — {req.requested_scope}
                     </option>
                   ))}
                 </select>
                 <select
                   value={scanType}
                   onChange={(e) => setScanType(e.target.value as "web" | "full")}
-                  aria-label="Scan profile"
                   disabled={creating}
                 >
-                  <option value="full">Full profile (All 16 Agents)</option>
-                  <option value="web">Web profile (Quick Headers)</option>
+                  <option value="full">Full (16 Agents)</option>
+                  <option value="web">Web (Quick Headers)</option>
                 </select>
-                <button type="submit" disabled={creating || !selectedRequestId}>
+                <button type="submit" disabled={creating}>
                   {creating ? "Queueing..." : "Start scan"}
                 </button>
               </>
             ) : (
-              <span className="muted">
-                No approved authorizations available. Approve a target in Authorization first.
-              </span>
+              <span className="muted">Approve a target in Authorization before launching a scan.</span>
             )}
           </form>
         </div>
@@ -359,26 +439,54 @@ export default function Scans() {
       {notice && <div className="notice" role="status">{notice}</div>}
       {error && <div className="error" role="alert">{error}</div>}
 
-      {!selectedScan ? (
-        <div className="card">
-          <div className="empty">No scans yet. Click "New scan" to launch your first scan.</div>
+      <div className="grid5">
+        <div className="kpi-card">
+          <span className="kpi-label">Agents done</span>
+          <span className="kpi-value">
+            {doneAgents || scanExecutions.length} / 16
+          </span>
         </div>
-      ) : (
-        <div className="grid-2-1">
-          <div className="card">
-            <div className="card-title-row">
-              <h2>Agent timeline</h2>
-              <div className="toolbar" style={{ gap: 6 }}>
-                <StatusBadge label="Done" />
-                <StatusBadge label="Running" />
-                <StatusBadge label="Not started" />
-              </div>
-            </div>
+        <div className="kpi-card">
+          <span className="kpi-label">Critical</span>
+          <span className="kpi-value kpi-value-critical">{criticalCount}</span>
+        </div>
+        <div className="kpi-card">
+          <span className="kpi-label">High</span>
+          <span className="kpi-value kpi-value-high">{highCount}</span>
+        </div>
+        <div className="kpi-card">
+          <span className="kpi-label">All findings</span>
+          <span className="kpi-value">{scanFindings.length}</span>
+        </div>
+        <div className="kpi-card">
+          <span className="kpi-label">Scan time</span>
+          <span className="kpi-value mono">{formatClock(totalDurationSec)}</span>
+        </div>
+      </div>
 
-            <div className="gantt-controls">
+      <div className="grid-2-1">
+        <div className="card">
+          <div className="card-title-row">
+            <div className="tab-group">
               <button
                 type="button"
-                className="btn-primary btn-sm"
+                className={`tab-btn${viewMode === "network" ? " active" : ""}`}
+                onClick={() => setViewMode("network")}
+              >
+                Network
+              </button>
+              <button
+                type="button"
+                className={`tab-btn${viewMode === "timeline" ? " active" : ""}`}
+                onClick={() => setViewMode("timeline")}
+              >
+                Timeline
+              </button>
+            </div>
+            <div className="toolbar" style={{ flex: 1, justifyContent: "flex-end" }}>
+              <button
+                type="button"
+                className="btn-ghost btn-sm"
                 onClick={() => {
                   setReplayPct(0);
                   setReplaying(true);
@@ -395,128 +503,238 @@ export default function Scans() {
                   setReplaying(false);
                   setReplayPct(Number(e.target.value));
                 }}
-                className="gantt-scrubber"
-                aria-label="Replay timeline"
+                aria-label="Replay scan progress"
+                style={{ width: 160, accentColor: "var(--accent)" }}
               />
-              <span className="mono muted">{formatClock(currentElapsedSec)}</span>
             </div>
+          </div>
 
+          {viewMode === "network" ? (
+            <>
+              <div className="network-canvas">
+                <svg viewBox="0 0 780 445" style={{ width: "100%", height: "auto", display: "block" }}>
+                  {AGENT_GRAPH.flatMap((node) =>
+                    node.parents.map((pid) => {
+                      const parent = AGENT_GRAPH.find((p) => p.id === pid);
+                      if (!parent) return null;
+                      const onPath = activePath.has(node.id) && activePath.has(pid);
+                      const risk = agentRiskMap.get(node.id) ?? { count: 0, topSev: "none" };
+                      const dimmed =
+                        highlightImportant && risk.topSev !== "critical" && risk.topSev !== "high";
+                      const strokeColor = onPath
+                        ? "#f59e0b"
+                        : dimmed
+                          ? "rgba(148,163,184,0.18)"
+                          : SEV_COLOR[risk.topSev] ?? "#475569";
+
+                      return (
+                        <line
+                          key={`${pid}-${node.id}`}
+                          x1={parent.x}
+                          y1={parent.y}
+                          x2={node.x}
+                          y2={node.y}
+                          stroke={strokeColor}
+                          strokeWidth={onPath ? 3 : 1.5}
+                          strokeOpacity={dimmed ? 0.3 : 0.85}
+                        />
+                      );
+                    }),
+                  )}
+
+                  {AGENT_GRAPH.map((node, idx) => {
+                    const risk = agentRiskMap.get(node.id) ?? { count: 0, topSev: "none" };
+                    const isSelected = selectedAgentId === node.id;
+                    const visibleByReplay = replayPct >= ((idx + 1) / AGENT_GRAPH.length) * 100;
+                    const dimmed =
+                      !visibleByReplay ||
+                      (highlightImportant && risk.topSev !== "critical" && risk.topSev !== "high");
+                    const color = SEV_COLOR[risk.topSev] ?? "#22c55e";
+                    const isDiamond = risk.topSev === "critical" || risk.topSev === "high";
+
+                    return (
+                      <g
+                        key={node.id}
+                        transform={`translate(${node.x}, ${node.y})`}
+                        onClick={() => setSelectedAgentId(node.id)}
+                        style={{ cursor: "pointer", opacity: dimmed ? 0.28 : 1 }}
+                      >
+                        {isSelected && (
+                          <circle r={20} fill="none" stroke="#f59e0b" strokeWidth={2.5} />
+                        )}
+                        {isDiamond ? (
+                          <polygon
+                            points="0,-15 15,0 0,15 -15,0"
+                            fill="var(--panel)"
+                            stroke={color}
+                            strokeWidth={2.5}
+                          />
+                        ) : (
+                          <circle
+                            r={13}
+                            fill="var(--panel)"
+                            stroke={color}
+                            strokeWidth={2.5}
+                          />
+                        )}
+                        {risk.count > 0 && (
+                          <text
+                            textAnchor="middle"
+                            dy="4"
+                            fontSize="10"
+                            fontWeight="700"
+                            fill="var(--text)"
+                          >
+                            {risk.count}
+                          </text>
+                        )}
+                        <text
+                          y={28}
+                          textAnchor="middle"
+                          fontSize="11"
+                          fontWeight={isSelected ? "700" : "500"}
+                          fill={isSelected ? "#facc15" : "var(--text-secondary)"}
+                        >
+                          {node.label}
+                        </text>
+                      </g>
+                    );
+                  })}
+                </svg>
+              </div>
+              <div className="network-legend">
+                <span><span className="legend-diamond" style={{ background: "#f87171" }} /> Critical</span>
+                <span><span className="legend-diamond" style={{ background: "#fb923c" }} /> High</span>
+                <span><span className="legend-dot" style={{ background: "#facc15" }} /> Medium</span>
+                <span><span className="legend-dot" style={{ background: "#60a5fa" }} /> Low or info</span>
+                <span><span className="legend-dot" style={{ background: "#22c55e" }} /> No findings</span>
+                <span className="muted">Number inside a node = findings. Select an agent to trace its path.</span>
+              </div>
+            </>
+          ) : (
             <div className="gantt-rows">
-              {AGENTS.map((agent, idx) => {
-                const ex = execByAgent.get(agent.id);
+              {AGENT_GRAPH.map((node, idx) => {
+                const ex = execByAgent.get(node.id);
                 const status = ex?.status ?? "pending";
-                let leftPct = (idx * 5) % 65;
-                let widthPct = status === "pending" ? 0 : 14;
-
-                if (ex?.started_at && timelineMeta.scanStart) {
-                  const startOffset = new Date(ex.started_at).getTime() - timelineMeta.scanStart;
-                  leftPct = Math.max(0, Math.min(88, (startOffset / timelineMeta.totalMs) * 100));
-                  const dur = ex.duration_ms ?? 8000;
-                  widthPct = Math.max(4, Math.min(100 - leftPct, (dur / timelineMeta.totalMs) * 100));
-                } else if (status === "completed") {
-                  widthPct = 14 + (idx % 3) * 6;
-                } else if (status === "running") {
-                  widthPct = 18;
-                }
-
-                const visibleWidth =
-                  replayPct < leftPct
-                    ? 0
-                    : Math.min(widthPct, Math.max(0, replayPct - leftPct));
-
-                const isSelected = selectedAgentId === agent.id;
-
+                const leftPct = (idx * 5) % 65;
+                const widthPct = status === "pending" ? 0 : 18;
+                const visible = Math.min(widthPct, Math.max(0, replayPct - leftPct));
                 return (
                   <div
-                    key={agent.id}
-                    className={`gantt-row${isSelected ? " gantt-row-selected" : ""}`}
-                    onClick={() => setSelectedAgentId(agent.id)}
+                    key={node.id}
+                    className={`gantt-row${selectedAgentId === node.id ? " gantt-row-selected" : ""}`}
+                    onClick={() => setSelectedAgentId(node.id)}
                   >
-                    <span className="gantt-label">{agent.label}</span>
+                    <span style={{ fontSize: "0.8rem" }}>{node.label}</span>
                     <div className="gantt-track">
-                      {visibleWidth > 0 && (
+                      {visible > 0 && (
                         <div
-                          className={`gantt-bar gantt-bar-${status}`}
+                          className="gantt-bar"
                           style={{
                             left: `${leftPct}%`,
-                            width: `${visibleWidth}%`,
+                            width: `${visible}%`,
+                            background: status === "failed" ? "#f87171" : "#22c55e",
                           }}
                         />
                       )}
                     </div>
+                    <span className="mono muted" style={{ textAlign: "right" }}>
+                      {ex?.duration_ms ? `${Math.round(ex.duration_ms / 1000)}s` : "—"}
+                    </span>
                   </div>
                 );
               })}
             </div>
+          )}
+        </div>
 
-            <div className="gantt-axis">
-              <span />
-              <div className="gantt-axis-labels">
-                <span>00:00</span>
-                <span>{formatClock(Math.round(timelineMeta.totalSec / 2))}</span>
-                <span>{formatClock(timelineMeta.totalSec)}</span>
-              </div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <div className="card">
+            <div className="card-title-row">
+              <h2>{selectedNode.id} {selectedNode.fullName}</h2>
+              <span className="muted mono">
+                {selectedNodeExec?.duration_ms ? `${Math.round(selectedNodeExec.duration_ms / 1000)}s` : "—"}
+              </span>
             </div>
+            <p className="muted" style={{ margin: "0 0 12px" }}>
+              {selectedNodeExec?.status ?? "Ready"} &middot;{" "}
+              {Array.from(activePath).reverse().join(" → ")}
+            </p>
+
+            {selectedNodeFindings.length > 0 ? (
+              selectedNodeFindings.slice(0, 2).map((f) => (
+                <div
+                  key={f.id}
+                  style={{
+                    border: "1px solid var(--line)",
+                    background: "var(--panel-subtle)",
+                    borderRadius: 6,
+                    padding: 12,
+                    marginBottom: 10,
+                  }}
+                >
+                  <div style={{ marginBottom: 6 }}>
+                    <StatusBadge label={f.severity} />
+                  </div>
+                  <div style={{ fontWeight: 600, fontSize: "0.88rem", marginBottom: 4 }}>
+                    {f.title}
+                  </div>
+                  <div className="muted mono" style={{ fontSize: "0.76rem" }}>
+                    {f.description.slice(0, 80)}
+                  </div>
+                </div>
+              ))
+            ) : (
+              <p className="muted" style={{ margin: "0 0 12px" }}>
+                {selectedNodeExec
+                  ? `Discovered ${selectedNodeExec.assets_discovered} assets and ${selectedNodeExec.findings_count} findings.`
+                  : "No findings matched this agent."}
+              </p>
+            )}
+
+            <button
+              type="button"
+              className="btn-ghost btn-block"
+              onClick={() => navigate("/findings")}
+            >
+              Open in findings
+            </button>
           </div>
 
-          <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-            <div className="card">
-              <h2>
-                {selectedAgent.id} {selectedAgent.fullName}
-              </h2>
-              <div className="kv-row" style={{ padding: "8px 0" }}>
-                <span className="kv-label">Status</span>
-                <span className="kv-value" style={{ textTransform: "capitalize" }}>
-                  {selectedAgentExec?.status === "completed"
-                    ? "Done"
-                    : selectedAgentExec?.status ?? "Not started"}
-                </span>
+          <div className="card">
+            <h2>Important finds</h2>
+            {importantFinds.length === 0 ? (
+              <div className="empty" style={{ padding: "12px 0" }}>
+                No findings recorded yet.
               </div>
-              <div className="kv-row" style={{ padding: "8px 0" }}>
-                <span className="kv-label">Started</span>
-                <span className="kv-value mono">
-                  {selectedAgentExec?.started_at
-                    ? selectedAgentExec.started_at.slice(11, 19)
-                    : "—"}
-                </span>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {importantFinds.map((f) => (
+                  <div
+                    key={f.id}
+                    onClick={() => navigate("/findings")}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 10,
+                      padding: "8px 10px",
+                      borderRadius: 6,
+                      border: "1px solid var(--line-soft)",
+                      background: "var(--panel-subtle)",
+                      cursor: "pointer",
+                    }}
+                  >
+                    <StatusBadge label={f.severity} />
+                    <span style={{ fontSize: "0.83rem", fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {f.title}
+                    </span>
+                  </div>
+                ))}
               </div>
-              <div className="kv-row" style={{ padding: "8px 0", borderBottom: 0 }}>
-                <span className="kv-label">Duration</span>
-                <span className="kv-value mono">
-                  {selectedAgentExec?.duration_ms
-                    ? `${Math.round(selectedAgentExec.duration_ms / 1000)}s`
-                    : "—"}
-                </span>
-              </div>
-              <p className="muted" style={{ margin: "12px 0 0" }}>
-                {selectedAgentExec
-                  ? `Discovered ${selectedAgentExec.assets_discovered} assets and ${selectedAgentExec.findings_count} findings.`
-                  : "Select an agent row to inspect execution details."}
-              </p>
-            </div>
-
-            <div className="card">
-              <h2>Found by {formatClock(currentElapsedSec)}</h2>
-              {scanFindings.length === 0 ? (
-                <div className="empty" style={{ padding: "12px 0" }}>
-                  No findings recorded for this scan yet.
-                </div>
-              ) : (
-                <div className="list-rows">
-                  {scanFindings.slice(0, 6).map((f) => (
-                    <div key={f.id} className="list-row" style={{ padding: "10px 0" }}>
-                      <div className="list-row-left">
-                        <StatusBadge label={f.severity} />
-                        <span className="list-row-title">{f.title}</span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
+            )}
           </div>
         </div>
-      )}
+      </div>
     </>
   );
 }

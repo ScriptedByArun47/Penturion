@@ -1,17 +1,21 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { downloadReport, listReports } from "../api/reports";
 import { listFindings } from "../api/findings";
 import type { Finding, Report } from "../types";
 import StatusBadge from "../components/common/StatusBadge";
+import ThemeToggle from "../components/common/ThemeToggle";
 
 export default function Reports() {
+  const navigate = useNavigate();
   const [reports, setReports] = useState<Report[]>([]);
   const [selectedScanId, setSelectedScanId] = useState<string | null>(null);
   const [scanFindings, setScanFindings] = useState<Finding[]>([]);
   const [loading, setLoading] = useState(true);
-  const [downloadingFormat, setDownloadingFormat] = useState<string | null>(null);
+  const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const [audience, setAudience] = useState("technical");
   const [includeSummary, setIncludeSummary] = useState(true);
   const [includeScope, setIncludeScope] = useState(true);
   const [includeEvidence, setIncludeEvidence] = useState(true);
@@ -59,16 +63,20 @@ export default function Reports() {
     [reports, selectedScanId],
   );
 
-  const onDownload = async (format: "json" | "text" | "pdf") => {
-    if (!selectedReport) return;
-    setDownloadingFormat(format);
+  const onDownload = async (scanId: string, format: "json" | "text" | "pdf") => {
+    setDownloadingKey(`${scanId}-${format}`);
     setError(null);
     try {
-      await downloadReport(selectedReport.scan_id, format);
+      await downloadReport(scanId, format, {
+        audience,
+        include_summary: includeSummary,
+        include_scope: includeScope,
+        include_evidence: includeEvidence,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to download report.");
     } finally {
-      setDownloadingFormat(null);
+      setDownloadingKey(null);
     }
   };
 
@@ -88,48 +96,105 @@ export default function Reports() {
         <div>
           <h1 className="page-title">Reports</h1>
         </div>
+        <div className="page-actions">
+          <ThemeToggle />
+        </div>
       </div>
 
       {error && <div className="error" role="alert">{error}</div>}
 
+      <div className="card">
+        <h2>Assessment reports</h2>
+        {reports.length === 0 ? (
+          <div className="empty">No scan reports available yet.</div>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Scan</th>
+                  <th>Name</th>
+                  <th>Findings</th>
+                  <th>Status</th>
+                  <th>Download</th>
+                </tr>
+              </thead>
+              <tbody>
+                {reports.map((r) => {
+                  const failed = r.scan_status === "failed";
+                  return (
+                    <tr
+                      key={r.scan_id}
+                      className={r.scan_id === selectedScanId ? "row-selected" : undefined}
+                      onClick={() => setSelectedScanId(r.scan_id)}
+                      style={{ cursor: "pointer" }}
+                    >
+                      <td className="mono">{r.scan_id.slice(0, 8)}</td>
+                      <td>{r.name}</td>
+                      <td>{r.findings_count}</td>
+                      <td>
+                        <StatusBadge label={failed ? "Scan failed" : "Ready"} />
+                      </td>
+                      <td onClick={(e) => e.stopPropagation()}>
+                        {failed ? (
+                          <button
+                            type="button"
+                            className="btn-ghost btn-sm"
+                            onClick={() => navigate("/scans")}
+                          >
+                            Run again
+                          </button>
+                        ) : (
+                          <div className="toolbar" style={{ gap: 6 }}>
+                            <button
+                              type="button"
+                              className="btn-primary btn-sm"
+                              disabled={downloadingKey !== null}
+                              onClick={() => void onDownload(r.scan_id, "pdf")}
+                            >
+                              PDF
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-ghost btn-sm"
+                              disabled={downloadingKey !== null}
+                              onClick={() => void onDownload(r.scan_id, "json")}
+                            >
+                              JSON
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-ghost btn-sm"
+                              disabled={downloadingKey !== null}
+                              onClick={() => void onDownload(r.scan_id, "text")}
+                            >
+                              TXT
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
       <div className="grid-1-2">
         <div className="card">
-          <h2>Scans</h2>
-          {reports.length === 0 ? (
-            <div className="empty" style={{ padding: "12px 0" }}>
-              No scan reports available yet.
-            </div>
-          ) : (
-            <div className="list-rows" style={{ marginBottom: 16 }}>
-              {reports.map((r) => {
-                const isSelected = r.scan_id === selectedScanId;
-                const badgeLabel =
-                  r.scan_status === "completed"
-                    ? "Ready"
-                    : r.scan_status === "failed"
-                      ? "Failed"
-                      : r.scan_status;
-                return (
-                  <div
-                    key={r.scan_id}
-                    className="list-row"
-                    onClick={() => setSelectedScanId(r.scan_id)}
-                    style={{
-                      cursor: "pointer",
-                      padding: "10px 8px",
-                      borderRadius: 8,
-                      background: isSelected ? "var(--panel-subtle)" : "transparent",
-                    }}
-                  >
-                    <span className="mono" style={{ fontWeight: isSelected ? 600 : 400 }}>
-                      {r.scan_id.slice(0, 8)}
-                    </span>
-                    <StatusBadge label={badgeLabel} />
-                  </div>
-                );
-              })}
-            </div>
-          )}
+          <h2>Report builder</h2>
+          <select
+            value={audience}
+            onChange={(e) => setAudience(e.target.value)}
+            aria-label="Report audience"
+            style={{ width: "100%", marginBottom: 8 }}
+          >
+            <option value="technical">Technical team</option>
+            <option value="executive">Executive summary</option>
+            <option value="compliance">Compliance &amp; audit</option>
+          </select>
 
           <div className="check-list">
             <label className="check-item">
@@ -158,97 +223,74 @@ export default function Reports() {
             </label>
           </div>
 
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            <button
-              type="button"
-              className="btn-primary btn-block"
-              disabled={!selectedReport || downloadingFormat !== null}
-              onClick={() => void onDownload("pdf")}
-            >
-              {downloadingFormat === "pdf" ? "Generating PDF..." : "Download PDF"}
-            </button>
-            <div className="toolbar" style={{ gap: 10 }}>
-              <button
-                type="button"
-                className="btn-ghost"
-                disabled={!selectedReport || downloadingFormat !== null}
-                onClick={() => void onDownload("json")}
-              >
-                JSON
-              </button>
-              <button
-                type="button"
-                className="btn-ghost"
-                disabled={!selectedReport || downloadingFormat !== null}
-                onClick={() => void onDownload("text")}
-              >
-                TXT
-              </button>
-            </div>
-          </div>
+          <button
+            type="button"
+            className="btn-primary btn-block"
+            disabled={!selectedReport || downloadingKey !== null}
+            onClick={() => selectedReport && void onDownload(selectedReport.scan_id, "pdf")}
+          >
+            {downloadingKey ? "Generating..." : "Generate report"}
+          </button>
         </div>
 
-        <div className="card" style={{ padding: "28px 32px" }}>
+        <div className="card">
+          <h2>Preview</h2>
           {!selectedReport ? (
-            <div className="empty">Select a scan to preview its assessment report.</div>
+            <div className="empty">Select a scan above to preview its report.</div>
           ) : (
             <>
-              <div className="muted" style={{ fontSize: "0.8rem", marginBottom: 8 }}>
-                Preview · page 1
-              </div>
-              <h2 style={{ fontSize: "1.6rem", fontWeight: 700, marginBottom: 6 }}>
+              <h3 style={{ fontSize: "1.3rem", margin: "0 0 4px" }}>
                 Web security assessment
-              </h2>
-              <p className="muted" style={{ margin: "0 0 24px" }}>
-                {selectedReport.project} · {selectedReport.target} ·{" "}
-                {selectedReport.generated ? selectedReport.generated.slice(0, 10) : "Pending"}
+              </h3>
+              <p className="muted" style={{ margin: "0 0 18px" }}>
+                {selectedReport.project} &middot; {selectedReport.target} &middot; Audience:{" "}
+                {audience}
               </p>
 
               {includeSummary && (
-                <div style={{ marginBottom: 24 }}>
-                  <h3 style={{ fontSize: "1rem", fontWeight: 700, margin: "0 0 8px" }}>
-                    Executive summary
-                  </h3>
-                  <p style={{ margin: 0, color: "var(--text-secondary)", fontSize: "0.92rem" }}>
-                    {selectedReport.findings_count} findings are open:{" "}
-                    {sev.critical ?? 0} critical, {sev.high ?? 0} high,{" "}
-                    {sev.medium ?? 0} medium, {sev.low ?? 0} low and{" "}
+                <div style={{ marginBottom: 18 }}>
+                  <div style={{ fontWeight: 600, marginBottom: 4 }}>Executive summary</div>
+                  <p className="muted" style={{ margin: 0 }}>
+                    {selectedReport.findings_count} findings are open: {sev.critical ?? 0} critical,{" "}
+                    {sev.high ?? 0} high, {sev.medium ?? 0} medium, {sev.low ?? 0} low and{" "}
                     {sev.informational ?? 0} informational.
                   </p>
                 </div>
               )}
 
               {includeScope && (
-                <div style={{ marginBottom: 24 }}>
-                  <h3 style={{ fontSize: "1rem", fontWeight: 700, margin: "0 0 8px" }}>
-                    Scope
-                  </h3>
-                  <p className="mono" style={{ margin: 0, color: "var(--text-secondary)" }}>
-                    {selectedReport.target} and authorized scope.
+                <div style={{ marginBottom: 18 }}>
+                  <div style={{ fontWeight: 600, marginBottom: 4 }}>Scope</div>
+                  <p className="mono muted" style={{ margin: 0 }}>
+                    {selectedReport.target}
                   </p>
                 </div>
               )}
 
               {includeEvidence && (
                 <div>
-                  <h3 style={{ fontSize: "1rem", fontWeight: 700, margin: "0 0 10px" }}>
-                    Top findings
-                  </h3>
+                  <div style={{ fontWeight: 600, marginBottom: 8 }}>Top findings</div>
                   {scanFindings.length === 0 ? (
                     <p className="muted" style={{ margin: 0 }}>
                       No findings recorded for this scan.
                     </p>
                   ) : (
-                    <div className="list-rows">
-                      {scanFindings.slice(0, 5).map((f) => (
-                        <div key={f.id} className="list-row">
-                          <div className="list-row-left">
-                            <StatusBadge label={f.severity} />
-                            <span className="list-row-title">{f.title}</span>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
+                    scanFindings.slice(0, 5).map((f) => (
+                      <div
+                        key={f.id}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          padding: "10px 0",
+                          borderBottom: "1px solid var(--line-soft)",
+                          fontSize: "0.88rem",
+                        }}
+                      >
+                        <span>{f.title}</span>
+                        <StatusBadge label={f.severity} />
+                      </div>
+                    ))
                   )}
                 </div>
               )}

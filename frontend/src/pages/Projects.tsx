@@ -4,20 +4,14 @@ import { createProject, deleteProject, listProjects, updateProject, USE_MOCK } f
 import { listTargets } from "../api/targets";
 import { listScans } from "../api/scans";
 import { listFindings } from "../api/findings";
-import { listAuthorizationRequests } from "../api/authorization";
-import type { AuthorizationRequest, Finding, Project, ProjectStatus, Scan, Target } from "../types";
+import type { Finding, Project, ProjectStatus, Scan, Target } from "../types";
 import StatusBadge from "../components/common/StatusBadge";
+import ThemeToggle from "../components/common/ThemeToggle";
 
 const STATUSES: ProjectStatus[] = ["active", "inactive", "archived"];
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : "Something went wrong.";
-}
-
-function daysUntil(iso?: string | null): number | null {
-  if (!iso) return null;
-  const diff = new Date(iso).getTime() - Date.now();
-  return Math.max(0, Math.ceil(diff / (1000 * 60 * 60 * 24)));
 }
 
 export default function Projects() {
@@ -26,7 +20,6 @@ export default function Projects() {
   const [targets, setTargets] = useState<Target[]>([]);
   const [scans, setScans] = useState<Scan[]>([]);
   const [findings, setFindings] = useState<Finding[]>([]);
-  const [requests, setRequests] = useState<AuthorizationRequest[]>([]);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -42,11 +35,10 @@ export default function Projects() {
     setLoading(true);
     setError(null);
     try {
-      const [projectList, scanList, findingList, requestList] = await Promise.all([
+      const [projectList, scanList, findingList] = await Promise.all([
         listProjects(),
         listScans().catch(() => [] as Scan[]),
         listFindings().catch(() => [] as Finding[]),
-        listAuthorizationRequests().catch(() => [] as AuthorizationRequest[]),
       ]);
       const targetLists = await Promise.all(
         projectList.map((p) => listTargets(p.id).catch(() => [] as Target[])),
@@ -55,7 +47,6 @@ export default function Projects() {
       setTargets(targetLists.flat());
       setScans(scanList);
       setFindings(findingList);
-      setRequests(requestList);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -77,34 +68,16 @@ export default function Projects() {
     );
   }, [projects, search]);
 
-  const statsByProject = useMemo(() => {
-    const map = new Map<
-      string,
-      { targetCount: number; scanCount: number; findingCount: number; daysLeft: number | null }
-    >();
+  const countsByProject = useMemo(() => {
+    const map = new Map<string, { targetCount: number; scanCount: number }>();
     for (const p of projects) {
       const pTargets = targets.filter((t) => t.project_id === p.id);
       const targetIds = new Set(pTargets.map((t) => t.id));
       const pScans = scans.filter((s) => targetIds.has(s.target_id));
-      const scanIds = new Set(pScans.map((s) => s.id));
-      const pFindings = findings.filter((f) => scanIds.has(f.scan_id));
-      const pRequests = requests.filter(
-        (r) => targetIds.has(r.target_id) && r.status === "approved" && r.expires_at,
-      );
-      const daysLeft = pRequests
-        .map((r) => daysUntil(r.expires_at))
-        .filter((d): d is number => d !== null)
-        .sort((a, b) => a - b)[0] ?? null;
-
-      map.set(p.id, {
-        targetCount: pTargets.length,
-        scanCount: pScans.length,
-        findingCount: pFindings.length,
-        daysLeft,
-      });
+      map.set(p.id, { targetCount: pTargets.length, scanCount: pScans.length });
     }
     return map;
-  }, [projects, targets, scans, findings, requests]);
+  }, [projects, targets, scans]);
 
   const onCreate = async (e: FormEvent) => {
     e.preventDefault();
@@ -121,7 +94,7 @@ export default function Projects() {
       setName("");
       setDescription("");
       setShowCreate(false);
-      setNotice(`Engagement "${created.name}" created.`);
+      setNotice(`Project "${created.name}" created.`);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -142,41 +115,53 @@ export default function Projects() {
   };
 
   const onDelete = async (project: Project) => {
-    if (!window.confirm(`Delete engagement "${project.name}"? This cannot be undone.`)) return;
+    if (!window.confirm(`Delete project "${project.name}"? This cannot be undone.`)) return;
     setError(null);
     setNotice(null);
     try {
       await deleteProject(project.id);
       setProjects((prev) => prev.filter((p) => p.id !== project.id));
-      setNotice(`Engagement "${project.name}" deleted.`);
+      setNotice(`Project "${project.name}" deleted.`);
     } catch (err) {
       setError(errorMessage(err));
     }
   };
 
+  const activeCount = projects.filter((p) => p.status === "active").length;
+  const openFindings = findings.filter(
+    (f) => (f.status ?? "new") !== "accepted" && (f.status ?? "new") !== "false_positive",
+  ).length;
+
   return (
     <>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Engagements</h1>
+          <h1 className="page-title">Projects</h1>
         </div>
         <div className="page-actions">
-          <input
-            type="text"
-            className="input-pill"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search"
-            aria-label="Search engagements"
-            style={{ width: 200 }}
-          />
+          <ThemeToggle />
           <button
             type="button"
             className="btn-primary"
             onClick={() => setShowCreate((v) => !v)}
           >
-            New engagement
+            New project
           </button>
+        </div>
+      </div>
+
+      <div className="grid3">
+        <div className="kpi-card">
+          <span className="kpi-label">Active projects</span>
+          <span className="kpi-value">{activeCount}</span>
+        </div>
+        <div className="kpi-card">
+          <span className="kpi-label">Targets</span>
+          <span className="kpi-value">{targets.length}</span>
+        </div>
+        <div className="kpi-card">
+          <span className="kpi-label">Open findings</span>
+          <span className="kpi-value kpi-value-critical">{openFindings}</span>
         </div>
       </div>
 
@@ -192,15 +177,15 @@ export default function Projects() {
 
       {showCreate && (
         <div className="card">
-          <h2>New engagement</h2>
+          <h2>New project</h2>
           <form className="toolbar" onSubmit={onCreate}>
             <input
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="Client or engagement name"
+              placeholder="Project name"
               maxLength={150}
               required
-              style={{ minWidth: 220, flex: 1 }}
+              style={{ minWidth: 200, flex: 1 }}
             />
             <input
               value={description}
@@ -216,112 +201,94 @@ export default function Projects() {
               Cancel
             </button>
           </form>
-          {USE_MOCK && (
-            <p className="muted" style={{ margin: "10px 0 0" }}>
-              Sample mode: changes are kept in memory only.
-            </p>
-          )}
+          {USE_MOCK && <p className="muted" style={{ margin: "8px 0 0" }}>Sample mode: local only.</p>}
         </div>
       )}
 
-      {loading ? (
-        <div className="card">
-          <div className="empty">Loading engagements...</div>
+      <div className="card">
+        <div className="card-title-row">
+          <h2>All projects</h2>
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search projects"
+            aria-label="Search projects"
+            style={{ width: 220 }}
+          />
         </div>
-      ) : (
-        <>
-          {filteredProjects.map((p) => {
-            const st = statsByProject.get(p.id) ?? {
-              targetCount: 0,
-              scanCount: 0,
-              findingCount: 0,
-              daysLeft: null,
-            };
-            return (
-              <div key={p.id} className="card">
-                <div className="card-title-row" style={{ marginBottom: 0 }}>
-                  <div>
-                    <div style={{ fontWeight: 700, fontSize: "1.05rem" }}>{p.name}</div>
-                    <div className="muted" style={{ marginTop: 2 }}>
-                      {p.description ? `${p.description} · ` : ""}started {p.created_at.slice(0, 10)}
-                    </div>
-                  </div>
-                  <div className="toolbar" style={{ gap: 8 }}>
-                    <StatusBadge label={p.status} />
-                    <select
-                      value={p.status}
-                      onChange={(e) => void onStatusChange(p, e.target.value as ProjectStatus)}
-                      aria-label={`Status of ${p.name}`}
-                      style={{ padding: "4px 10px", fontSize: "0.8rem", borderRadius: 9999 }}
-                    >
-                      {STATUSES.map((s) => (
-                        <option key={s} value={s}>
-                          {s}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
 
-                <div className="engagement-stats">
-                  <div>
-                    <div className="stat-value">{st.targetCount}</div>
-                    <div className="stat-label">Targets</div>
-                  </div>
-                  <div>
-                    <div className="stat-value">{st.scanCount}</div>
-                    <div className="stat-label">Scans</div>
-                  </div>
-                  <div>
-                    <div className="stat-value">{st.findingCount}</div>
-                    <div className="stat-label">Open findings</div>
-                  </div>
-                  <div>
-                    <div className="stat-value">{st.daysLeft ?? "—"}</div>
-                    <div className="stat-label">Days of permission left</div>
-                  </div>
-                  <div className="toolbar" style={{ gap: 8, justifyContent: "flex-end" }}>
-                    <button
-                      type="button"
-                      className="btn-primary"
-                      onClick={() => navigate(`/targets?project=${p.id}`)}
-                    >
-                      Open
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-ghost btn-sm"
-                      onClick={() => void onDelete(p)}
-                    >
-                      Delete
-                    </button>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-
-          {filteredProjects.length === 0 && (
-            <div className="card">
-              <div className="empty">No engagements match your search.</div>
-            </div>
-          )}
-
-          <div className="card card-dashed">
-            <h2 style={{ marginBottom: 6 }}>Plan the next engagement</h2>
-            <p className="muted" style={{ margin: "0 0 16px" }}>
-              Name the client, list targets and attach written permission.
-            </p>
-            <button
-              type="button"
-              className="btn-ghost"
-              onClick={() => setShowCreate(true)}
-            >
-              Create project
-            </button>
+        {loading ? (
+          <div className="empty">Loading projects...</div>
+        ) : filteredProjects.length === 0 ? (
+          <div className="empty">No projects found.</div>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Description</th>
+                  <th>Targets</th>
+                  <th>Scans</th>
+                  <th>Status</th>
+                  <th>Created</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredProjects.map((p) => {
+                  const st = countsByProject.get(p.id) ?? { targetCount: 0, scanCount: 0 };
+                  return (
+                    <tr key={p.id}>
+                      <td><strong>{p.name}</strong></td>
+                      <td className="muted">{p.description ?? "—"}</td>
+                      <td>{st.targetCount}</td>
+                      <td>{st.scanCount}</td>
+                      <td>
+                        <div className="toolbar" style={{ gap: 6 }}>
+                          <StatusBadge label={p.status} />
+                          <select
+                            value={p.status}
+                            onChange={(e) => void onStatusChange(p, e.target.value as ProjectStatus)}
+                            aria-label={`Status of ${p.name}`}
+                            style={{ padding: "2px 6px", fontSize: "0.75rem" }}
+                          >
+                            {STATUSES.map((s) => (
+                              <option key={s} value={s}>
+                                {s}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </td>
+                      <td className="muted mono">{p.created_at.slice(0, 10)}</td>
+                      <td>
+                        <div className="toolbar" style={{ gap: 8 }}>
+                          <button
+                            type="button"
+                            className="btn-ghost btn-sm"
+                            onClick={() => navigate(`/targets?project=${p.id}`)}
+                          >
+                            Open
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-danger btn-sm"
+                            onClick={() => void onDelete(p)}
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
-        </>
-      )}
+        )}
+      </div>
     </>
   );
 }

@@ -1,25 +1,42 @@
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Pie,
+  PieChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
 import { listProjects } from "../api/projects";
 import { listTargets } from "../api/targets";
-import { listAuthorizationRequests } from "../api/authorization";
 import { listScans } from "../api/scans";
 import { listFindings } from "../api/findings";
 import { mockDashboard as sample } from "../data/mockData";
-import type { AuthorizationRequest, Finding, Project, Scan, Target } from "../types";
-import StatusBadge from "../components/common/StatusBadge";
+import type { Finding, Scan, Target } from "../types";
+import ThemeToggle from "../components/common/ThemeToggle";
 
-function daysUntil(iso?: string | null): number | null {
-  if (!iso) return null;
-  const diff = new Date(iso).getTime() - Date.now();
-  return Math.max(0, Math.ceil(diff / (1000 * 60 * 60 * 24)));
-}
+const SEVERITY_META = [
+  { key: "critical", label: "Critical", color: "#f87171" },
+  { key: "high", label: "High", color: "#fb923c" },
+  { key: "medium", label: "Medium", color: "#facc15" },
+  { key: "low", label: "Low", color: "#60a5fa" },
+  { key: "informational", label: "Informational", color: "#94a3b8" },
+];
+
+const STATUS_META = [
+  { key: "new", label: "New", color: "#7dd3fc" },
+  { key: "triaged", label: "Triaged", color: "#38bdf8" },
+  { key: "accepted", label: "Accepted", color: "#64748b" },
+];
 
 export default function Overview() {
   const navigate = useNavigate();
-  const [projects, setProjects] = useState<Project[]>([]);
   const [targets, setTargets] = useState<Target[]>([]);
-  const [requests, setRequests] = useState<AuthorizationRequest[]>([]);
   const [scans, setScans] = useState<Scan[]>([]);
   const [findings, setFindings] = useState<Finding[]>([]);
   const [loading, setLoading] = useState(true);
@@ -29,9 +46,8 @@ export default function Overview() {
     let cancelled = false;
     (async () => {
       try {
-        const [projectList, requestList, scanList, findingList] = await Promise.all([
+        const [projectList, scanList, findingList] = await Promise.all([
           listProjects(),
-          listAuthorizationRequests(),
           listScans().catch(() => [] as Scan[]),
           listFindings().catch(() => [] as Finding[]),
         ]);
@@ -39,9 +55,7 @@ export default function Overview() {
           projectList.map((p) => listTargets(p.id).catch(() => [] as Target[])),
         );
         if (cancelled) return;
-        setProjects(projectList);
         setTargets(targetLists.flat());
-        setRequests(requestList);
         setScans(scanList);
         setFindings(findingList);
       } catch (err) {
@@ -55,238 +69,372 @@ export default function Overview() {
     };
   }, []);
 
-  const targetMap = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const t of targets) {
-      map.set(t.id, t.value);
+  const targetByScan = useMemo(() => {
+    const tMap = new Map(targets.map((t) => [t.id, t.value]));
+    const sMap = new Map<string, string>();
+    for (const s of scans) {
+      sMap.set(s.id, tMap.get(s.target_id) ?? s.target_id);
     }
-    return map;
-  }, [targets]);
+    return sMap;
+  }, [targets, scans]);
 
-  const severityCounts = useMemo(() => {
-    const count = (sev: string) =>
-      findings.filter((f) => f.severity.toLowerCase() === sev).length;
+  const statusData = useMemo(() => {
     if (findings.length === 0) {
-      const sampleCount = (name: string) =>
-        sample.severity.find((s) => s.name === name)?.value ?? 0;
-      return {
-        critical: sampleCount("Critical"),
-        high: sampleCount("High"),
-        medium: sampleCount("Medium"),
-        lowAndInfo: sampleCount("Low") + sampleCount("Informational"),
-        total: sample.findings,
-        isSample: true,
-      };
+      return [
+        { name: "New", value: 9, color: "#7dd3fc" },
+        { name: "Triaged", value: 2, color: "#38bdf8" },
+        { name: "Accepted", value: 1, color: "#64748b" },
+      ];
     }
-    const critical = count("critical");
-    const high = count("high");
-    const medium = count("medium");
-    const lowAndInfo = count("low") + count("informational");
-    return {
-      critical,
-      high,
-      medium,
-      lowAndInfo,
-      total: findings.length,
-      isSample: false,
-    };
+    return STATUS_META.map((m) => ({
+      name: m.label,
+      value: findings.filter((f) => {
+        const st = (f.status ?? "new").toLowerCase();
+        if (m.key === "triaged") return st === "triaged" || st === "retest";
+        if (m.key === "accepted") return st === "accepted" || st === "false_positive";
+        return st === "new";
+      }).length,
+      color: m.color,
+    }));
   }, [findings]);
+
+  const severityData = useMemo(() => {
+    if (findings.length === 0) {
+      return SEVERITY_META.map((m) => ({
+        name: m.label,
+        value: sample.severity.find((s) => s.name === m.label)?.value ?? 0,
+        color: m.color,
+      }));
+    }
+    return SEVERITY_META.map((m) => ({
+      name: m.label,
+      value: findings.filter((f) => f.severity.toLowerCase() === m.key).length,
+      color: m.color,
+    }));
+  }, [findings]);
+
+  const hostChartData = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const f of findings) {
+      const host = targetByScan.get(f.scan_id) ?? "unknown";
+      counts.set(host, (counts.get(host) ?? 0) + 1);
+    }
+    if (counts.size === 0) {
+      return targets.slice(0, 4).map((t, i) => ({
+        host: t.value,
+        findings: Math.max(1, 4 - i),
+      }));
+    }
+    return Array.from(counts.entries())
+      .map(([host, count]) => ({ host, findings: count }))
+      .sort((a, b) => b.findings - a.findings)
+      .slice(0, 5);
+  }, [findings, targetByScan, targets]);
+
+  const topFindingTypes = useMemo(() => {
+    const map = new Map<string, { title: string; host: string; count: number }>();
+    for (const f of findings) {
+      const host = targetByScan.get(f.scan_id) ?? "—";
+      const key = `${f.title}::${host}`;
+      const prev = map.get(key);
+      if (prev) prev.count += 1;
+      else map.set(key, { title: f.title, host, count: 1 });
+    }
+    return Array.from(map.values())
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 4);
+  }, [findings, targetByScan]);
 
   if (loading) {
     return (
       <div className="card">
-        <div className="empty">Loading overview...</div>
+        <div className="empty">Loading environment overview...</div>
       </div>
     );
   }
 
-  const activeProject = projects.find((p) => p.status === "active") ?? projects[0];
-  const primaryTarget = targets[0];
-  const approvedRequests = requests.filter((r) => r.status === "approved");
-  const pendingRequests = requests.filter((r) => r.status === "pending");
-  const nextExpiry = approvedRequests
-    .map((r) => daysUntil(r.expires_at))
-    .filter((d): d is number => d !== null)
-    .sort((a, b) => a - b)[0];
+  const totalFindings = findings.length;
+  const displayTotal = totalFindings > 0 ? totalFindings : statusData.reduce((s, d) => s + d.value, 0);
+  const newCount = statusData.find((d) => d.name === "New")?.value ?? 0;
+  const unreviewedPct = displayTotal > 0 ? Math.round((newCount / displayTotal) * 100) : 0;
+  const critHighCount =
+    (severityData.find((d) => d.name === "Critical")?.value ?? 0) +
+    (severityData.find((d) => d.name === "High")?.value ?? 0);
+  const critHighPct = displayTotal > 0 ? Math.round((critHighCount / displayTotal) * 100) : 0;
 
-  const latestScanDate = scans[0]?.created_at?.slice(0, 10);
+  const runningScans = scans.filter((s) => s.status === "running" || s.status === "queued");
+  const failedScans = scans.filter((s) => s.status === "failed");
+  const completedScans = scans.filter((s) => s.status === "completed");
 
-  const step1Done = targets.length > 0;
-  const step2Done = approvedRequests.length > 0 && pendingRequests.length === 0;
-  const step3Done = scans.length > 0;
-  const currentStep = !step1Done ? 1 : !step2Done && approvedRequests.length === 0 ? 2 : !step3Done ? 3 : 4;
-
-  const priorityFindings = [...findings]
-    .sort((a, b) => {
-      const order = { critical: 0, high: 1, medium: 2, low: 3, informational: 4 };
-      const ra = order[a.severity.toLowerCase() as keyof typeof order] ?? 5;
-      const rb = order[b.severity.toLowerCase() as keyof typeof order] ?? 5;
-      return ra - rb;
-    })
-    .slice(0, 3);
-
-  const subtitleParts = [
-    activeProject ? `${activeProject.name} engagement` : "No active engagement",
-    primaryTarget?.value,
-    nextExpiry !== undefined ? `permission ends in ${nextExpiry} days` : null,
-  ].filter(Boolean);
-
-  const headline =
-    severityCounts.critical > 0 && !severityCounts.isSample
-      ? `${severityCounts.critical} critical ${severityCounts.critical === 1 ? "issue needs" : "issues need"} a fix`
-      : findings.length > 0
-        ? `${findings.length} open ${findings.length === 1 ? "finding" : "findings"} to review`
-        : "Security workflow overview";
+  const findingsCountByScan = new Map<string, number>();
+  for (const f of findings) {
+    findingsCountByScan.set(f.scan_id, (findingsCountByScan.get(f.scan_id) ?? 0) + 1);
+  }
 
   return (
     <>
       <div className="page-header">
         <div>
-          <h1 className="page-title">{headline}</h1>
-          <p className="page-subtitle">{subtitleParts.join(" · ")}</p>
+          <h1 className="page-title">Environment overview</h1>
         </div>
         <div className="page-actions">
+          <ThemeToggle />
           <button type="button" className="btn-primary" onClick={() => navigate("/scans")}>
-            Start a scan
+            New scan
           </button>
         </div>
       </div>
 
       {error && <div className="error" role="alert">{error}</div>}
 
-      <div className="grid4">
-        <button
-          type="button"
-          className={`step-card${currentStep === 1 ? " step-card-active" : ""}`}
-          onClick={() => navigate("/targets")}
-        >
-          <span className={`step-pill ${step1Done ? "badge-done" : "badge-now"}`}>
-            {step1Done ? "Step 1 done" : "Step 1 now"}
-          </span>
-          <div className="step-title">Add targets</div>
-          <div className="step-meta">
-            {targets.length} {targets.length === 1 ? "target" : "targets"}
-            {activeProject ? ` in ${activeProject.name}` : ""}
-          </div>
-        </button>
-
-        <button
-          type="button"
-          className={`step-card${currentStep === 2 ? " step-card-active" : ""}`}
-          onClick={() => navigate("/authorization")}
-        >
-          <span
-            className={`step-pill ${
-              step2Done ? "badge-done" : pendingRequests.length > 0 ? "badge-waiting" : "badge-now"
-            }`}
-          >
-            {step2Done
-              ? "Step 2 done"
-              : pendingRequests.length > 0
-                ? "Step 2 waiting"
-                : "Step 2 now"}
-          </span>
-          <div className="step-title">Authorize</div>
-          <div className="step-meta">
-            {approvedRequests.length} approved, {pendingRequests.length} pending
-          </div>
-        </button>
-
-        <button
-          type="button"
-          className={`step-card${currentStep === 3 ? " step-card-active" : ""}`}
-          onClick={() => navigate("/scans")}
-        >
-          <span className={`step-pill ${step3Done ? "badge-done" : "badge-now"}`}>
-            {step3Done ? "Step 3 done" : "Step 3 now"}
-          </span>
-          <div className="step-title">Scan</div>
-          <div className="step-meta">
-            {latestScanDate ? `Last run ${latestScanDate}` : "No scans yet"}
-          </div>
-        </button>
-
-        <button
-          type="button"
-          className={`step-card${currentStep === 4 ? " step-card-active" : ""}`}
-          onClick={() => navigate("/findings")}
-        >
-          <span className={`step-pill ${currentStep === 4 ? "badge-now" : "badge-not-started"}`}>
-            {currentStep === 4 ? "Step 4 now" : "Step 4"}
-          </span>
-          <div className="step-title">Triage and report</div>
-          <div className="step-meta">
-            {findings.length} {findings.length === 1 ? "finding" : "findings"} open
-          </div>
-        </button>
-      </div>
-
-      <div className="grid-2-1">
+      <div className="grid2">
         <div className="card">
-          <h2>Your action queue</h2>
-          {priorityFindings.length === 0 && pendingRequests.length === 0 ? (
-            <div className="empty">
-              Everything is clear. Add targets or run a scan to populate your action queue.
-            </div>
-          ) : (
-            <div className="list-rows">
-              {priorityFindings.map((f) => (
-                <div key={f.id} className="list-row">
-                  <div className="list-row-left">
-                    <StatusBadge label={f.severity} />
-                    <span className="list-row-title">{f.title}</span>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn-ghost btn-sm"
-                    onClick={() => navigate("/findings")}
+          <h2>Findings by status</h2>
+          <div style={{ display: "flex", alignItems: "center", gap: 24, flexWrap: "wrap" }}>
+            <div style={{ width: 150, height: 150, position: "relative" }}>
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie
+                    data={statusData}
+                    dataKey="value"
+                    innerRadius={46}
+                    outerRadius={66}
+                    strokeWidth={0}
                   >
-                    Triage
-                  </button>
+                    {statusData.map((entry) => (
+                      <Cell key={entry.name} fill={entry.color} />
+                    ))}
+                  </Pie>
+                  <Tooltip />
+                </PieChart>
+              </ResponsiveContainer>
+              <div
+                style={{
+                  position: "absolute",
+                  inset: 0,
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  pointerEvents: "none",
+                }}
+              >
+                <strong style={{ fontSize: "1.35rem", lineHeight: 1.1 }}>{displayTotal}</strong>
+                <span className="muted" style={{ fontSize: "0.75rem" }}>findings</span>
+              </div>
+            </div>
+
+            <div style={{ flex: 1, minWidth: 160, display: "flex", flexDirection: "column", gap: 8 }}>
+              {statusData.map((d) => (
+                <div
+                  key={d.name}
+                  style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: "0.86rem" }}
+                >
+                  <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <span className="legend-dot" style={{ background: d.color, marginRight: 0 }} />
+                    {d.name}
+                  </span>
+                  <strong>{d.value}</strong>
                 </div>
               ))}
-              {pendingRequests.slice(0, 3).map((r) => (
-                <div key={r.id} className="list-row">
-                  <div className="list-row-left">
-                    <StatusBadge label="Approval" />
-                    <span className="list-row-title">
-                      {targetMap.get(r.target_id) ?? r.target_id} is waiting for review
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn-ghost btn-sm"
-                    onClick={() => navigate("/authorization")}
-                  >
-                    Review
-                  </button>
-                </div>
-              ))}
             </div>
-          )}
+          </div>
+          <p style={{ margin: "12px 0 8px", fontSize: "0.86rem", textAlign: "center" }}>
+            <strong>{unreviewedPct}%</strong>{" "}
+            <span className="muted">of findings are not reviewed yet.</span>
+          </p>
+          <Link to="/findings" style={{ fontSize: "0.84rem" }}>
+            View findings &rsaquo;
+          </Link>
         </div>
 
         <div className="card">
+          <h2>Findings by severity</h2>
+          <div style={{ display: "flex", alignItems: "center", gap: 24, flexWrap: "wrap" }}>
+            <div style={{ width: 150, height: 150, position: "relative" }}>
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie
+                    data={severityData}
+                    dataKey="value"
+                    innerRadius={46}
+                    outerRadius={66}
+                    strokeWidth={0}
+                  >
+                    {severityData.map((entry) => (
+                      <Cell key={entry.name} fill={entry.color} />
+                    ))}
+                  </Pie>
+                  <Tooltip />
+                </PieChart>
+              </ResponsiveContainer>
+              <div
+                style={{
+                  position: "absolute",
+                  inset: 0,
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  pointerEvents: "none",
+                }}
+              >
+                <strong style={{ fontSize: "1.35rem", lineHeight: 1.1 }}>{displayTotal}</strong>
+                <span className="muted" style={{ fontSize: "0.75rem" }}>findings</span>
+              </div>
+            </div>
+
+            <div style={{ flex: 1, minWidth: 160, display: "flex", flexDirection: "column", gap: 6 }}>
+              {severityData.map((d) => (
+                <div
+                  key={d.name}
+                  style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: "0.84rem" }}
+                >
+                  <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <span className="legend-dot" style={{ background: d.color, marginRight: 0 }} />
+                    {d.name}
+                  </span>
+                  <strong>{d.value}</strong>
+                </div>
+              ))}
+            </div>
+          </div>
+          <p style={{ margin: "12px 0 8px", fontSize: "0.86rem", textAlign: "center" }}>
+            <strong style={{ color: "#f87171" }}>{critHighPct}%</strong>{" "}
+            <span className="muted">of findings are critical or high.</span>
+          </p>
+          <Link to="/findings" style={{ fontSize: "0.84rem" }}>
+            View findings &rsaquo;
+          </Link>
+        </div>
+      </div>
+
+      <div className="grid2">
+        <div className="card">
+          <h2>Hosts with most findings</h2>
+          {hostChartData.length === 0 ? (
+            <div className="empty">Add targets and run scans to compare host risk.</div>
+          ) : (
+            <div style={{ width: "100%", height: 200 }}>
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={hostChartData}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--line)" vertical={false} />
+                  <XAxis dataKey="host" stroke="var(--muted)" fontSize={12} />
+                  <YAxis allowDecimals={false} stroke="var(--muted)" fontSize={12} />
+                  <Tooltip
+                    contentStyle={{
+                      background: "var(--panel)",
+                      border: "1px solid var(--line)",
+                      borderRadius: 6,
+                    }}
+                  />
+                  <Bar dataKey="findings" fill="#0ea5e9" radius={[3, 3, 0, 0]} maxBarSize={36} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+          <div style={{ marginTop: 8 }}>
+            <Link to="/targets" style={{ fontSize: "0.84rem" }}>
+              View targets &rsaquo;
+            </Link>
+          </div>
+        </div>
+
+        <div className="card">
+          <h2>Top finding types</h2>
+          {topFindingTypes.length === 0 ? (
+            <div className="empty">No findings recorded yet.</div>
+          ) : (
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Type</th>
+                    <th>Host</th>
+                    <th>Count</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {topFindingTypes.map((row, idx) => (
+                    <tr key={idx}>
+                      <td>{row.title}</td>
+                      <td className="muted">{row.host}</td>
+                      <td>{row.count}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <div style={{ marginTop: 10 }}>
+            <Link to="/findings" style={{ fontSize: "0.84rem" }}>
+              View findings &rsaquo;
+            </Link>
+          </div>
+        </div>
+      </div>
+
+      <div className="grid3">
+        <div className="card" style={{ cursor: "pointer" }} onClick={() => navigate("/scans")}>
           <div className="card-title-row">
-            <h2>Severity</h2>
-            {severityCounts.isSample && <span className="pill">Sample</span>}
+            <h2>Running scans</h2>
+            <strong>{runningScans.length}</strong>
           </div>
-          <div className="severity-row">
-            <StatusBadge label="Critical" />
-            <span className="severity-count">{severityCounts.critical}</span>
+          {runningScans.length === 0 ? (
+            <div className="muted">No active scans</div>
+          ) : (
+            runningScans.slice(0, 3).map((s) => (
+              <div
+                key={s.id}
+                style={{ display: "flex", justifyContent: "space-between", padding: "6px 0", fontSize: "0.85rem" }}
+              >
+                <span className="mono">{s.id.slice(0, 8)}</span>
+                <span style={{ color: "var(--link-color)" }}>{s.status}</span>
+              </div>
+            ))
+          )}
+        </div>
+
+        <div className="card" style={{ cursor: "pointer" }} onClick={() => navigate("/scans")}>
+          <div className="card-title-row">
+            <h2>Failed scans</h2>
+            <strong>{failedScans.length}</strong>
           </div>
-          <div className="severity-row">
-            <StatusBadge label="High" />
-            <span className="severity-count">{severityCounts.high}</span>
+          {failedScans.length === 0 ? (
+            <div className="muted">No failed scans</div>
+          ) : (
+            failedScans.slice(0, 3).map((s) => (
+              <div
+                key={s.id}
+                style={{ display: "flex", justifyContent: "space-between", padding: "6px 0", fontSize: "0.85rem" }}
+              >
+                <span className="mono">{s.id.slice(0, 8)}</span>
+                <span style={{ color: "#f87171" }}>{s.error_message || "Failed"}</span>
+              </div>
+            ))
+          )}
+        </div>
+
+        <div className="card" style={{ cursor: "pointer" }} onClick={() => navigate("/scans")}>
+          <div className="card-title-row">
+            <h2>Completed scans</h2>
+            <strong>{completedScans.length}</strong>
           </div>
-          <div className="severity-row">
-            <StatusBadge label="Medium" />
-            <span className="severity-count">{severityCounts.medium}</span>
-          </div>
-          <div className="severity-row">
-            <StatusBadge label="Low and info" />
-            <span className="severity-count">{severityCounts.lowAndInfo}</span>
-          </div>
+          {completedScans.length === 0 ? (
+            <div className="muted">No completed scans</div>
+          ) : (
+            completedScans.slice(0, 3).map((s) => (
+              <div
+                key={s.id}
+                style={{ display: "flex", justifyContent: "space-between", padding: "6px 0", fontSize: "0.85rem" }}
+              >
+                <span className="mono">{s.id.slice(0, 8)}</span>
+                <span style={{ color: "var(--link-color)" }}>
+                  {findingsCountByScan.get(s.id) ?? 0} findings
+                </span>
+              </div>
+            ))
+          )}
         </div>
       </div>
     </>

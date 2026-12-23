@@ -9,7 +9,7 @@ let mockScans: Scan[] = [
     target_id: "tgt-001",
     requested_by: "usr-001",
     status: "completed",
-    scan_type: "web",
+    scan_type: "full",
     error_message: null,
     created_at: new Date(Date.now() - 3600000).toISOString(),
     started_at: new Date(Date.now() - 3500000).toISOString(),
@@ -62,6 +62,16 @@ export async function getScan(id: string): Promise<Scan> {
     return found;
   }
   return apiRequest<Scan>(`/scans/${id}`);
+}
+
+export async function cancelScan(id: string): Promise<Scan> {
+  if (USE_MOCK) {
+    mockScans = mockScans.map((s) => (s.id === id ? { ...s, status: "cancelled" } : s));
+    const found = mockScans.find((s) => s.id === id);
+    if (!found) throw new Error("Scan not found.");
+    return found;
+  }
+  return apiRequest<Scan>(`/scans/${id}/cancel`, { method: "POST" });
 }
 
 export async function listScanExecutions(id: string): Promise<AgentExecution[]> {

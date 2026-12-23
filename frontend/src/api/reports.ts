@@ -1,5 +1,5 @@
 import { API_BASE_URL, ApiError, apiRequest, tokenStore } from "./client";
-import type { Report } from "../types";
+import type { Report, ReportDownloadOptions } from "../types";
 
 export const USE_MOCK = import.meta.env.VITE_USE_MOCK === "true";
 
@@ -25,6 +25,7 @@ export async function listReports(): Promise<Report[]> {
 export async function downloadReport(
   scanId: string,
   format: "json" | "text" | "pdf" = "json",
+  options: ReportDownloadOptions = {},
 ): Promise<void> {
   if (USE_MOCK) {
     const blob = new Blob([JSON.stringify(mockReports, null, 2)], {
@@ -39,9 +40,21 @@ export async function downloadReport(
     return;
   }
 
+  const params = new URLSearchParams({ format });
+  if (options.audience) params.set("audience", options.audience);
+  if (options.include_summary !== undefined) {
+    params.set("include_summary", String(options.include_summary));
+  }
+  if (options.include_scope !== undefined) {
+    params.set("include_scope", String(options.include_scope));
+  }
+  if (options.include_evidence !== undefined) {
+    params.set("include_evidence", String(options.include_evidence));
+  }
+
   const token = tokenStore.get();
   const response = await fetch(
-    `${API_BASE_URL}/reports/${encodeURIComponent(scanId)}/download?format=${format}`,
+    `${API_BASE_URL}/reports/${encodeURIComponent(scanId)}/download?${params.toString()}`,
     {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     },

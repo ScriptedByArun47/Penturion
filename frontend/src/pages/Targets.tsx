@@ -3,8 +3,11 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { listProjects } from "../api/projects";
 import { createTarget, deleteTarget, listTargets } from "../api/targets";
 import { listAuthorizationRequests } from "../api/authorization";
-import type { AuthorizationRequest, Project, Target, TargetType } from "../types";
+import { listScans } from "../api/scans";
+import { listFindings } from "../api/findings";
+import type { AuthorizationRequest, Finding, Project, Scan, Target, TargetType } from "../types";
 import StatusBadge from "../components/common/StatusBadge";
+import ThemeToggle from "../components/common/ThemeToggle";
 
 const TYPES: { value: TargetType; label: string }[] = [
   { value: "domain", label: "Domain" },
@@ -25,6 +28,10 @@ export default function Targets() {
   const [projectId, setProjectId] = useState("");
   const [targets, setTargets] = useState<Target[]>([]);
   const [requests, setRequests] = useState<AuthorizationRequest[]>([]);
+  const [scans, setScans] = useState<Scan[]>([]);
+  const [findings, setFindings] = useState<Finding[]>([]);
+
+  const [selectedTargetId, setSelectedTargetId] = useState<string | null>(null);
   const [loadingProjects, setLoadingProjects] = useState(true);
   const [loadingTargets, setLoadingTargets] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -32,15 +39,23 @@ export default function Targets() {
 
   const [value, setValue] = useState("");
   const [targetType, setTargetType] = useState<TargetType>("domain");
+  const [notes, setNotes] = useState("");
   const [creating, setCreating] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([listProjects(), listAuthorizationRequests().catch(() => [] as AuthorizationRequest[])])
-      .then(([list, reqs]) => {
+    Promise.all([
+      listProjects(),
+      listAuthorizationRequests().catch(() => [] as AuthorizationRequest[]),
+      listScans().catch(() => [] as Scan[]),
+      listFindings().catch(() => [] as Finding[]),
+    ])
+      .then(([list, reqs, scanList, findingList]) => {
         if (cancelled) return;
         setProjects(list);
         setRequests(reqs);
+        setScans(scanList);
+        setFindings(findingList);
         if (list.length > 0) {
           const match = requestedProjectId && list.some((p) => p.id === requestedProjectId);
           setProjectId(match ? requestedProjectId! : list[0].id);
@@ -59,7 +74,13 @@ export default function Targets() {
     setLoadingTargets(true);
     setError(null);
     listTargets(projectId)
-      .then((list) => !cancelled && setTargets(list))
+      .then((list) => {
+        if (cancelled) return;
+        setTargets(list);
+        setSelectedTargetId((prev) =>
+          prev && list.some((t) => t.id === prev) ? prev : list[0]?.id ?? null,
+        );
+      })
       .catch((err) => !cancelled && setError(errorMessage(err)))
       .finally(() => !cancelled && setLoadingTargets(false));
     return () => {
@@ -67,20 +88,30 @@ export default function Targets() {
     };
   }, [projectId]);
 
-  const activeProject = useMemo(
-    () => projects.find((p) => p.id === projectId),
-    [projects, projectId],
-  );
+  const findingsCountByTarget = useMemo(() => {
+    const scanTargetMap = new Map(scans.map((s) => [s.id, s.target_id]));
+    const counts = new Map<string, number>();
+    for (const f of findings) {
+      const tid = scanTargetMap.get(f.scan_id);
+      if (tid) counts.set(tid, (counts.get(tid) ?? 0) + 1);
+    }
+    return counts;
+  }, [scans, findings]);
 
-  const expiryByTarget = useMemo(() => {
-    const map = new Map<string, string>();
+  const authByTarget = useMemo(() => {
+    const map = new Map<string, AuthorizationRequest>();
     for (const r of requests) {
-      if (r.status === "approved" && r.expires_at) {
-        map.set(r.target_id, r.expires_at.slice(0, 10));
+      if (!map.has(r.target_id) || r.status === "approved") {
+        map.set(r.target_id, r);
       }
     }
     return map;
   }, [requests]);
+
+  const selectedTarget = useMemo(
+    () => targets.find((t) => t.id === selectedTargetId) ?? targets[0] ?? null,
+    [targets, selectedTargetId],
+  );
 
   const onCreate = async (e: FormEvent) => {
     e.preventDefault();
@@ -92,11 +123,13 @@ export default function Targets() {
       const created = await createTarget(projectId, {
         value: value.trim(),
         target_type: targetType,
-        notes: null,
+        notes: notes.trim() || null,
       });
       setTargets((prev) => [...prev, created]);
+      setSelectedTargetId(created.id);
       setValue("");
-      setNotice(`Target "${created.value}" added with status ${created.authorization_status}.`);
+      setNotes("");
+      setNotice(`Target "${created.value}" added.`);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -105,7 +138,7 @@ export default function Targets() {
   };
 
   const onDelete = async (target: Target) => {
-    if (!window.confirm(`Remove target "${target.value}"? This cannot be undone.`)) return;
+    if (!window.confirm(`Delete target "${target.value}"?`)) return;
     setError(null);
     setNotice(null);
     try {
@@ -129,49 +162,48 @@ export default function Targets() {
     return (
       <div className="card">
         {error && <div className="error" role="alert">{error}</div>}
-        <div className="empty">Create an engagement first, then add targets to it.</div>
+        <div className="empty">Create a project first, then add targets to it.</div>
       </div>
     );
   }
+
+  const selectedAuth = selectedTarget ? authByTarget.get(selectedTarget.id) : undefined;
 
   return (
     <>
       <div className="page-header">
         <div>
-          <h1 className="page-title">
-            Targets in {activeProject?.name ?? "Engagement"}
-          </h1>
+          <h1 className="page-title">Targets</h1>
         </div>
-        {projects.length > 1 && (
-          <div className="page-actions">
-            <select
-              value={projectId}
-              onChange={(e) => {
-                setProjectId(e.target.value);
-                setSearchParams({ project: e.target.value });
-              }}
-              aria-label="Select engagement"
-              style={{ borderRadius: 9999 }}
-            >
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
+        <div className="page-actions">
+          <select
+            value={projectId}
+            onChange={(e) => {
+              setProjectId(e.target.value);
+              setSearchParams({ project: e.target.value });
+            }}
+            aria-label="Select project"
+          >
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+          <ThemeToggle />
+        </div>
       </div>
 
-      <div className="card" style={{ padding: "14px 18px" }}>
-        <form className="toolbar" onSubmit={onCreate} style={{ flexWrap: "nowrap" }}>
+      <div className="card">
+        <h2>Add target</h2>
+        <form className="toolbar" onSubmit={onCreate}>
           <input
             value={value}
             onChange={(e) => setValue(e.target.value)}
-            placeholder="Paste a domain, IP or URL"
+            placeholder="example.com"
             maxLength={253}
             required
-            style={{ flex: 1, minWidth: 200 }}
+            style={{ flex: 2, minWidth: 200 }}
           />
           <select
             value={targetType}
@@ -184,6 +216,13 @@ export default function Targets() {
               </option>
             ))}
           </select>
+          <input
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            placeholder="Notes (optional)"
+            maxLength={5000}
+            style={{ flex: 2, minWidth: 180 }}
+          />
           <button type="submit" disabled={creating}>
             {creating ? "Adding..." : "Add target"}
           </button>
@@ -193,74 +232,95 @@ export default function Targets() {
       {notice && <div className="notice" role="status">{notice}</div>}
       {error && <div className="error" role="alert">{error}</div>}
 
-      {loadingTargets ? (
+      <div className="grid-2-1">
         <div className="card">
-          <div className="empty">Loading targets...</div>
+          <h2>Target list</h2>
+          {loadingTargets ? (
+            <div className="empty">Loading targets...</div>
+          ) : targets.length === 0 ? (
+            <div className="empty">No targets in this project yet.</div>
+          ) : (
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Target</th>
+                    <th>Type</th>
+                    <th>Authorization</th>
+                    <th>Findings</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {targets.map((t) => {
+                    const approved = t.authorization_status === "approved";
+                    const isSelected = selectedTarget?.id === t.id;
+                    return (
+                      <tr
+                        key={t.id}
+                        className={isSelected ? "row-selected" : undefined}
+                        onClick={() => setSelectedTargetId(t.id)}
+                        style={{ cursor: "pointer" }}
+                      >
+                        <td><strong>{t.value}</strong></td>
+                        <td style={{ textTransform: "capitalize" }}>{t.target_type}</td>
+                        <td><StatusBadge label={t.authorization_status} /></td>
+                        <td>{findingsCountByTarget.get(t.id) ?? 0}</td>
+                        <td onClick={(e) => e.stopPropagation()}>
+                          <div className="toolbar" style={{ gap: 6 }}>
+                            {approved ? (
+                              <button
+                                type="button"
+                                className="btn-primary btn-sm"
+                                onClick={() => navigate(`/scans?target=${t.id}`)}
+                              >
+                                Scan
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="btn-ghost btn-sm"
+                                onClick={() => navigate(`/authorization?target=${t.id}`)}
+                              >
+                                Review
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="btn-danger btn-sm"
+                              onClick={() => void onDelete(t)}
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
-      ) : targets.length === 0 ? (
+
         <div className="card">
-          <div className="empty">No targets in this engagement yet. Paste one above to begin.</div>
-        </div>
-      ) : (
-        <div className="grid2">
-          {targets.map((t) => {
-            const approved = t.authorization_status === "approved";
-            const expiry = expiryByTarget.get(t.id);
-            return (
-              <div key={t.id} className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-                <div className="card-title-row" style={{ marginBottom: 0 }}>
-                  <div style={{ fontWeight: 700, fontSize: "1.05rem" }}>{t.value}</div>
-                  <StatusBadge label={t.authorization_status} />
-                </div>
-
-                {approved ? (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                    {t.notes && (
-                      <div className="mono" style={{ whiteSpace: "pre-line", color: "var(--text-secondary)" }}>
-                        {t.notes}
-                      </div>
-                    )}
-                    <div className="muted">
-                      {expiry ? `Permission ends ${expiry}` : `Added ${t.created_at.slice(0, 10)}`}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="muted">
-                    {t.notes ?? "Scanning is locked until a reviewer approves this target."}
-                  </div>
-                )}
-
-                <div className="toolbar" style={{ marginTop: "auto", paddingTop: 4 }}>
-                  {approved ? (
-                    <button
-                      type="button"
-                      className="btn-primary"
-                      onClick={() => navigate(`/scans?target=${t.id}`)}
-                    >
-                      Scan
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="btn-ghost"
-                      onClick={() => navigate(`/authorization?target=${t.id}`)}
-                    >
-                      Open request
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="btn-ghost"
-                    onClick={() => void onDelete(t)}
-                  >
-                    Remove
-                  </button>
-                </div>
+          <h2>Scope: {selectedTarget ? selectedTarget.value : "—"}</h2>
+          {!selectedTarget ? (
+            <div className="empty">Select a target to inspect its scope.</div>
+          ) : (
+            <>
+              <div className="code-box" style={{ marginBottom: 12 }}>
+                {selectedAuth?.requested_scope || selectedTarget.notes || selectedTarget.value}
               </div>
-            );
-          })}
+              <p className="muted" style={{ margin: 0 }}>
+                {selectedAuth?.expires_at
+                  ? `Permission ends ${selectedAuth.expires_at.slice(0, 10)}`
+                  : `Authorization status: ${selectedTarget.authorization_status}`}
+              </p>
+            </>
+          )}
         </div>
-      )}
+      </div>
     </>
   );
 }

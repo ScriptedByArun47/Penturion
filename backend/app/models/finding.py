@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import DateTime, Float, ForeignKey, JSON, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -42,6 +42,18 @@ class Finding(Base):
         nullable=False,
     )
 
+    status: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="new",
+    )
+
+    in_report: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+    )
+
     description: Mapped[str] = mapped_column(
         Text,
         nullable=False,
@@ -76,5 +88,3 @@ class Finding(Base):
         nullable=False,
         default=lambda: datetime.now(timezone.utc),
     )
-
-    

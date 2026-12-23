@@ -1,5 +1,5 @@
 import { apiRequest } from "./client";
-import type { Finding, FindingAnalysis } from "../types";
+import type { Finding, FindingAnalysis, FindingUpdate } from "../types";
 
 export const USE_MOCK = import.meta.env.VITE_USE_MOCK === "true";
 
@@ -10,9 +10,12 @@ const mockFindings: Finding[] = [
     scanner_name: "A11",
     title: "Missing Content-Security-Policy header",
     severity: "low",
+    status: "new",
+    in_report: false,
     description: "CSP header is not configured.",
     evidence: { missing_header: "content-security-policy" },
     remediation: "Configure a Content-Security-Policy header.",
+    cvss_score: 3.7,
     created_at: new Date().toISOString(),
   },
 ];
@@ -27,6 +30,24 @@ export async function listFindings(
   if (severity) params.set("severity", severity);
   const query = params.toString() ? `?${params.toString()}` : "";
   return apiRequest<Finding[]>(`/findings${query}`);
+}
+
+export async function updateFinding(
+  findingId: string,
+  input: FindingUpdate,
+): Promise<Finding> {
+  if (USE_MOCK) {
+    const idx = mockFindings.findIndex((f) => f.id === findingId);
+    if (idx !== -1) {
+      mockFindings[idx] = { ...mockFindings[idx], ...input };
+      return mockFindings[idx];
+    }
+    throw new Error("Finding not found.");
+  }
+  return apiRequest<Finding>(`/findings/${findingId}`, {
+    method: "PATCH",
+    json: input,
+  });
 }
 
 export async function getFindingEvidence(

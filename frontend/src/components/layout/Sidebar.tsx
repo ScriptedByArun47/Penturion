@@ -4,14 +4,14 @@ import { useAuth } from "../../auth/AuthContext";
 const USE_MOCK = import.meta.env.VITE_USE_MOCK === "true";
 
 const items = [
-  { to: "/", label: "Overview" },
-  { to: "/projects", label: "Projects" },
-  { to: "/targets", label: "Targets" },
-  { to: "/authorization", label: "Authorization" },
-  { to: "/scans", label: "Scans" },
-  { to: "/findings", label: "Findings" },
-  { to: "/reports", label: "Reports" },
-  { to: "/settings", label: "Settings" },
+  { to: "/", label: "DASHBOARD" },
+  { to: "/projects", label: "PROJECTS" },
+  { to: "/targets", label: "TARGETS" },
+  { to: "/authorization", label: "AUTHORIZATION" },
+  { to: "/scans", label: "SCANS" },
+  { to: "/findings", label: "ALL FINDINGS" },
+  { to: "/reports", label: "REPORTS" },
+  { to: "/settings", label: "SETTINGS" },
 ];
 
 export default function Sidebar() {
@@ -19,7 +19,7 @@ export default function Sidebar() {
 
   return (
     <aside className="sidebar">
-      <div className="brand">Penturion</div>
+      <div className="brand">PENTURION</div>
       <nav className="sidebar-nav">
         {items.map(({ to, label }) => (
           <NavLink
@@ -34,7 +34,7 @@ export default function Sidebar() {
       </nav>
       <div className="sidebar-footer">
         <div className="sidebar-meta">
-          <span className="pill">{USE_MOCK ? "Sample data" : "Live API"}</span>
+          <span className="mode-text">{USE_MOCK ? "Sample data" : "Live API"}</span>
           {user && (
             <button type="button" className="sidebar-logout" onClick={logout} title="Sign out">
               Sign out

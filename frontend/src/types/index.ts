@@ -62,7 +62,7 @@ export interface AuthorizationRequestCreate {
   target_id: string;
   evidence_reference: string;
   requested_scope: string;
-  requested_by: string; // TODO: remove once the backend derives it from the token
+  requested_by: string;
 }
 export interface AuthorizationReview {
   status: "approved" | "rejected";
@@ -70,8 +70,8 @@ export interface AuthorizationReview {
   validity_days?: number;
 }
 
-// ---------- Scans (real backend) ----------
-export type ScanStatus = "queued" | "running" | "completed" | "failed";
+// ---------- Scans ----------
+export type ScanStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
 
 export interface Scan {
   id: string;
@@ -105,19 +105,33 @@ export interface AgentExecution {
   assets_discovered: number;
 }
 
-// ---------- Findings & Reports (real backend) ----------
+// ---------- Findings & Reports ----------
+export type FindingTriageStatus =
+  | "new"
+  | "triaged"
+  | "retest"
+  | "accepted"
+  | "false_positive";
+
 export interface Finding {
   id: string;
   scan_id: string;
   scanner_name: string;
   title: string;
   severity: string;
+  status?: FindingTriageStatus | string;
+  in_report?: boolean;
   description: string;
   evidence: Record<string, unknown>;
   remediation: string;
   cvss_score?: number | null;
   cvss_vector?: string | null;
   created_at: string;
+}
+
+export interface FindingUpdate {
+  status?: FindingTriageStatus;
+  in_report?: boolean;
 }
 
 export interface FindingAnalysis {
@@ -143,6 +157,21 @@ export interface Report {
   generated: string;
 }
 
+export interface ReportDownloadOptions {
+  audience?: string;
+  include_summary?: boolean;
+  include_scope?: boolean;
+  include_evidence?: boolean;
+}
+
+// ---------- Settings ----------
+export interface UserSettings {
+  appearance: "dark" | "light";
+  requests_per_second: number;
+  http_timeout_seconds: number;
+  retries: number;
+}
+
 // ---------- API errors ----------
 export interface ApiValidationError { loc: (string | number)[]; msg: string; type: string }
 
@@ -153,7 +182,6 @@ export type FindingStatus = "Open" | "In Review" | "Resolved";
 export interface MockFinding { id: string; title: string; severity: Severity; target: string; status: FindingStatus }
 export interface MockReport { id: string; name: string; project: string; generated: string }
 
-// Mock scan definition for fallback and sample dashboard
 export interface MockScan {
   id: string;
   target: string;

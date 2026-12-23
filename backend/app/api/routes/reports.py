@@ -81,6 +81,10 @@ def list_reports(
 def download_report(
     scan_id: str,
     format: Literal["json", "text", "pdf"] = Query(default="json"),
+    audience: str = Query(default="technical"),
+    include_summary: bool = Query(default=True),
+    include_scope: bool = Query(default=True),
+    include_evidence: bool = Query(default=True),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -132,23 +136,27 @@ def download_report(
     if format == "text":
         lines = [
             "PENTURION Security Assessment Report",
+            f"Audience: {audience.title()}",
             f"Project: {project.name}",
-            f"Target: {target.value} ({target.target_type})",
-            f"Scan ID: {scan.id}",
-            f"Status: {scan.status}",
-            f"Total Findings: {len(findings)}",
-            "",
-            "Findings:",
         ]
+        if include_scope:
+            lines.append(f"Target: {target.value} ({target.target_type})")
+        lines.extend([f"Scan ID: {scan.id}", f"Status: {scan.status}"])
+        if include_summary:
+            lines.append(f"Total Findings: {len(findings)}")
+        lines.extend(["", "Findings:"])
         for idx, f in enumerate(findings, start=1):
-            lines.extend(
-                [
-                    f"{idx}. [{f.severity.upper()}] {f.title} ({f.scanner_name}) CVSS: {f.cvss_score if f.cvss_score is not None else 'N/A'}",
-                    f"   Description: {f.description}",
-                    f"   Remediation: {f.remediation or 'N/A'}",
-                    "",
-                ]
+            lines.append(
+                f"{idx}. [{f.severity.upper()}] {f.title} ({f.scanner_name}) CVSS: {f.cvss_score if f.cvss_score is not None else 'N/A'}"
             )
+            if include_evidence:
+                lines.extend(
+                    [
+                        f"   Description: {f.description}",
+                        f"   Remediation: {f.remediation or 'N/A'}",
+                    ]
+                )
+            lines.append("")
         return Response(
             content="\n".join(lines),
             media_type="text/plain; charset=utf-8",
@@ -159,20 +167,22 @@ def download_report(
 
     payload = {
         "application": "PENTURION",
+        "audience": audience,
         "scan_id": scan.id,
         "project": project.name,
-        "target": target.value,
+        "target": target.value if include_scope else None,
         "scan_status": scan.status,
-        "severity_counts": _severity_counts(findings),
+        "severity_counts": _severity_counts(findings) if include_summary else None,
         "findings": [
             {
                 "id": f.id,
                 "scanner_name": f.scanner_name,
                 "title": f.title,
                 "severity": f.severity,
+                "status": f.status,
                 "description": f.description,
-                "evidence": f.evidence,
-                "remediation": f.remediation,
+                "evidence": f.evidence if include_evidence else {},
+                "remediation": f.remediation if include_evidence else "",
                 "cvss_score": f.cvss_score,
                 "cvss_vector": f.cvss_vector,
                 "created_at": f.created_at.isoformat(),

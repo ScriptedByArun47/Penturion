@@ -1,9 +1,18 @@
 """Pydantic schemas for vulnerability findings."""
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
+
+
+FindingTriageStatus = Literal[
+    "new",
+    "triaged",
+    "retest",
+    "accepted",
+    "false_positive",
+]
 
 
 class FindingResponse(BaseModel):
@@ -16,12 +25,21 @@ class FindingResponse(BaseModel):
     scanner_name: str
     title: str
     severity: str
+    status: str = "new"
+    in_report: bool = False
     description: str
     evidence: dict[str, Any]
     remediation: str
     cvss_score: float | None = None
     cvss_vector: str | None = None
     created_at: datetime
+
+
+class FindingUpdate(BaseModel):
+    """Partial update for finding triage status and report inclusion."""
+
+    status: FindingTriageStatus | None = None
+    in_report: bool | None = None
 
 
 class FindingAnalysisResponse(BaseModel):

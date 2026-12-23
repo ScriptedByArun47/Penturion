@@ -11,7 +11,11 @@ from app.findings.analyzer import analyze_finding
 from app.models.finding import Finding
 from app.models.scan import Scan
 from app.models.user import User
-from app.schemas.finding import FindingAnalysisResponse, FindingResponse
+from app.schemas.finding import (
+    FindingAnalysisResponse,
+    FindingResponse,
+    FindingUpdate,
+)
 
 
 router = APIRouter(
@@ -25,6 +29,7 @@ router = APIRouter(
 def list_findings(
     scan_id: str | None = Query(default=None),
     severity: str | None = Query(default=None),
+    triage_status: str | None = Query(default=None, alias="status"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -40,6 +45,9 @@ def list_findings(
 
     if severity is not None:
         statement = statement.where(Finding.severity == severity.lower())
+
+    if triage_status is not None:
+        statement = statement.where(Finding.status == triage_status.lower())
 
     statement = statement.order_by(Finding.created_at.desc())
     return list(db.scalars(statement).all())
@@ -135,3 +143,37 @@ def analyze_finding_endpoint(
         )
 
     return analyze_finding(finding)
+
+
+@router.patch("/{finding_id}", response_model=FindingResponse)
+def update_finding_triage(
+    finding_id: str,
+    payload: FindingUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Update triage status or report inclusion for an owned finding."""
+    statement = (
+        select(Finding)
+        .join(Scan, Finding.scan_id == Scan.id)
+        .where(
+            Finding.id == finding_id,
+            Scan.requested_by == current_user.id,
+        )
+    )
+
+    finding = db.scalars(statement).first()
+    if finding is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Finding not found",
+        )
+
+    if payload.status is not None:
+        finding.status = payload.status
+    if payload.in_report is not None:
+        finding.in_report = payload.in_report
+
+    db.commit()
+    db.refresh(finding)
+    return finding
