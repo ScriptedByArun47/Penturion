@@ -708,6 +708,7 @@ def process_next_scan(
             "requests_per_second": rps_limit,
             "http_timeout_seconds": http_timeout_sec,
             "retries": retry_limit,
+            **({"auth_headers": target.auth_headers} if target.auth_headers else {}),
         }
 
         # Capture target information before ending the read transaction.

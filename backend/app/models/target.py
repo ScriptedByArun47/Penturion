@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import DateTime, ForeignKey, String, Text
+from sqlalchemy import DateTime, ForeignKey, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -38,6 +38,7 @@ class Target(Base):
         default="pending",
     )
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    auth_headers: Mapped[dict | None] = mapped_column(JSON, nullable=True, default=None)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -48,3 +49,7 @@ class Target(Base):
     project: Mapped["Project"] = relationship(
         back_populates="targets",
     )
+
+    @property
+    def has_auth_headers(self) -> bool:
+        return bool(self.auth_headers)

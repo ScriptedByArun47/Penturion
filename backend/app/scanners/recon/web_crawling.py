@@ -21,11 +21,39 @@ from app.scanners.agent_result import AgentResult
 from app.scanners.checks._http_helper import collect_target_urls, request_urls
 from app.scanners.executor import AgentExecutionCancelled
 from app.scanners.scope import ScopeValidationError, validate_target_in_scope
+from app.scanners.tool_runner import resolve_tool_binary
 from app.scanners.transport.pinned_http import create_pinned_client
 
 
 LINK_RE = re.compile(r'<a[^>]+href=["\']([^"\']+)["\']', re.IGNORECASE)
 FORM_RE = re.compile(r'<form[^>]+action=["\']([^"\']+)["\']', re.IGNORECASE)
+FORM_BLOCK_RE = re.compile(r"<form\b([^>]*)>(.*?)</form>", re.IGNORECASE | re.DOTALL)
+FORM_ACTION_ATTR_RE = re.compile(r'\baction=["\']([^"\']+)["\']', re.IGNORECASE)
+FORM_METHOD_ATTR_RE = re.compile(r'\bmethod=["\']([^"\']+)["\']', re.IGNORECASE)
+INPUT_NAME_RE = re.compile(r'<(?:input|select|textarea)\b[^>]*\bname=["\']([^"\']+)["\']', re.IGNORECASE)
+
+
+def _extract_forms(html: str) -> list[tuple[str, str, list[str]]]:
+    """Extract (action, method, field_names) tuples from HTML forms."""
+    forms: list[tuple[str, str, list[str]]] = []
+    seen_actions: set[str] = set()
+    for match in FORM_BLOCK_RE.finditer(html):
+        attrs, inner = match.group(1), match.group(2)
+        act_m = FORM_ACTION_ATTR_RE.search(attrs)
+        if not act_m:
+            continue
+        action = act_m.group(1).strip()
+        seen_actions.add(action)
+        meth_m = FORM_METHOD_ATTR_RE.search(attrs)
+        method = (meth_m.group(1).strip().upper() if meth_m else "GET")
+        fields = list(dict.fromkeys(m.group(1).strip() for m in INPUT_NAME_RE.finditer(inner) if m.group(1).strip()))
+        forms.append((action, method, fields))
+
+    for match in FORM_RE.finditer(html):
+        action = match.group(1).strip()
+        if action not in seen_actions:
+            forms.append((action, "GET", []))
+    return forms
 
 
 def parse_katana_jsonl(
@@ -87,10 +115,9 @@ def _run_katana(
     timeout_seconds: float,
     rate_limit: int = 15,
     http_timeout: int = 10,
+    auth_headers: dict[str, str] | None = None,
 ) -> list[str] | None:
-    if os.getenv("PENTURION_DISABLE_EXTERNAL_TOOLS") == "1":
-        return None
-    katana_bin = shutil.which("katana")
+    katana_bin = resolve_tool_binary("katana")
     if not katana_bin or not urls:
         return None
 
@@ -115,6 +142,9 @@ def _run_katana(
             "-o",
             str(out_path),
         ]
+        if auth_headers:
+            for k, v in auth_headers.items():
+                cmd.extend(["-H", f"{k}: {v}"])
         try:
             subprocess.run(
                 cmd,
@@ -171,12 +201,19 @@ class WebCrawlingAgent:
                     else:
                         rate_limit = int(context.metadata.get("requests_per_second") or 15)
                         http_timeout = int(context.metadata.get("http_timeout_seconds") or 10)
+                        raw_auth = context.metadata.get("auth_headers")
+                        auth_hdrs = (
+                            {str(k): str(v) for k, v in raw_auth.items()}
+                            if isinstance(raw_auth, dict) and raw_auth
+                            else None
+                        )
                         katana_lines = _run_katana(
                             seed_urls,
                             self._max_depth,
                             float(context.timeout_seconds),
                             rate_limit=rate_limit,
                             http_timeout=http_timeout,
+                            auth_headers=auth_hdrs,
                         )
                     if katana_lines is not None:
                         return AgentResult(
@@ -200,7 +237,13 @@ class WebCrawlingAgent:
             frontier: deque[tuple[str, int]] = deque()
             visited_pages: set[str] = {url for url, _ in responses}
 
-            def add_candidate(raw_ref: str, base_url: str, asset_type: str, depth: int) -> None:
+            def add_candidate(
+                raw_ref: str,
+                base_url: str,
+                asset_type: str,
+                depth: int,
+                extra_meta: dict[str, object] | None = None,
+            ) -> None:
                 if len(candidates) >= self._max_urls:
                     return
                 resolved, _ = urldefrag(urljoin(base_url, raw_ref.strip()))
@@ -215,11 +258,14 @@ class WebCrawlingAgent:
                 except ScopeValidationError:
                     return
                 seen_urls.add(resolved)
+                meta: dict[str, object] = {"discovered_from": base_url}
+                if extra_meta:
+                    meta.update(extra_meta)
                 candidates.append(
                     AssetCandidate(
                         value=resolved,
                         asset_type=asset_type,
-                        metadata={"discovered_from": base_url},
+                        metadata=meta,
                     )
                 )
                 if asset_type == "url" and depth < self._max_depth and resolved not in visited_pages:
@@ -229,8 +275,16 @@ class WebCrawlingAgent:
                 body = response.text or ""
                 for match in LINK_RE.finditer(body):
                     add_candidate(match.group(1), base_url, "url", 1)
-                for match in FORM_RE.finditer(body):
-                    add_candidate(match.group(1), base_url, "endpoint", 1)
+                for action, method, fields in _extract_forms(body):
+                    extra = {"method": method, "form_params": fields} if fields or method != "GET" else None
+                    add_candidate(action, base_url, "endpoint", 1, extra)
+
+            raw_auth = context.metadata.get("auth_headers")
+            auth_headers: dict[str, str] | None = (
+                {str(k): str(v) for k, v in raw_auth.items()}
+                if isinstance(raw_auth, dict) and raw_auth
+                else None
+            )
 
             if frontier and len(candidates) < self._max_urls:
                 deadline = time.monotonic() + context.timeout_seconds
@@ -254,12 +308,21 @@ class WebCrawlingAgent:
                         if not context.request_limiter.acquire(hostname, timeout=per_request_timeout):
                             continue
                         try:
-                            resp = client.get(next_url)
+                            resp = (
+                                client.get(next_url, headers=auth_headers)
+                                if auth_headers
+                                else client.get(next_url)
+                            )
                             if resp.status_code == 200 and resp.text:
                                 for match in LINK_RE.finditer(resp.text):
                                     add_candidate(match.group(1), next_url, "url", depth)
-                                for match in FORM_RE.finditer(resp.text):
-                                    add_candidate(match.group(1), next_url, "endpoint", depth)
+                                for action, method, fields in _extract_forms(resp.text):
+                                    extra = (
+                                        {"method": method, "form_params": fields}
+                                        if fields or method != "GET"
+                                        else None
+                                    )
+                                    add_candidate(action, next_url, "endpoint", depth, extra)
                         except httpx.HTTPError:
                             continue
                         finally:

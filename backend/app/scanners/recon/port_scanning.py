@@ -23,6 +23,7 @@ from app.scanners.scope import (
     is_prohibited_ip,
     normalize_hostname,
 )
+from app.scanners.tool_runner import resolve_tool_binary
 
 
 DEFAULT_WEB_PORTS: tuple[tuple[int, str], ...] = (
@@ -47,7 +48,7 @@ class PortProber(Protocol):
 
 
 class SocketPortProber:
-    """TCP connect probe against a validated public IP literal."""
+    """TCP connect probe and lightweight banner grabber against a public IP."""
 
     def is_open(self, ip_address: str, port: int, timeout: float) -> bool:
         try:
@@ -55,6 +56,33 @@ class SocketPortProber:
                 return True
         except OSError:
             return False
+
+    def grab_banner(self, ip_address: str, port: int, timeout: float) -> str | None:
+        """Attempt non-intrusive service banner capture on an open TCP port."""
+        probe_timeout = min(timeout, 2.0)
+        try:
+            with socket.create_connection((ip_address, port), timeout=probe_timeout) as sock:
+                sock.settimeout(probe_timeout)
+                if port in (80, 8000, 8080):
+                    sock.sendall(b"HEAD / HTTP/1.0\r\n\r\n")
+                elif port == 6379:
+                    sock.sendall(b"PING\r\n")
+                elif port not in (21, 22, 25):
+                    return None
+
+                raw = sock.recv(512)
+                if not raw:
+                    return None
+                text = raw.decode("utf-8", errors="replace")
+                if port in (80, 8000, 8080):
+                    for line in text.splitlines():
+                        if line.lower().startswith("server:"):
+                            return line.split(":", 1)[1].strip()[:160] or None
+                    return None
+                first_line = text.splitlines()[0].strip()
+                return first_line[:160] or None
+        except OSError:
+            return None
 
 
 def parse_naabu_jsonl(
@@ -153,9 +181,7 @@ def parse_nmap_xml(
 
 
 def _run_naabu(target_ip: str, timeout_seconds: float) -> list[str] | None:
-    if os.getenv("PENTURION_DISABLE_EXTERNAL_TOOLS") == "1":
-        return None
-    naabu_bin = shutil.which("naabu")
+    naabu_bin = resolve_tool_binary("naabu")
     if not naabu_bin:
         return None
     cmd = [
@@ -185,9 +211,7 @@ def _run_naabu(target_ip: str, timeout_seconds: float) -> list[str] | None:
 
 
 def _run_nmap(target_ip: str, timeout_seconds: float) -> str | None:
-    if os.getenv("PENTURION_DISABLE_EXTERNAL_TOOLS") == "1":
-        return None
-    nmap_bin = shutil.which("nmap")
+    nmap_bin = resolve_tool_binary("nmap")
     if not nmap_bin:
         return None
     cmd = [
@@ -339,6 +363,21 @@ class PortScanningAgent:
                                     },
                                 )
                             )
+                            grabber = getattr(self._prober, "grab_banner", None)
+                            if callable(grabber):
+                                banner = grabber(ip_str, port, per_probe_timeout)
+                                if isinstance(banner, str) and banner.strip():
+                                    candidates.append(
+                                        AssetCandidate(
+                                            value=banner.strip(),
+                                            asset_type="service",
+                                            metadata={
+                                                "url": f"{hostname}:{port}",
+                                                "port": port,
+                                                "source": "python_banner",
+                                            },
+                                        )
+                                    )
                     finally:
                         context.request_limiter.release(hostname)
 

@@ -114,3 +114,30 @@ def test_a04_falls_back_to_python_prober(monkeypatch):
     assert len(result.asset_candidates) == 1
     assert result.asset_candidates[0].value == "app.example.com:443"
     assert result.asset_candidates[0].metadata["service"] == "https"
+
+
+def test_a04_python_banner_grabber_emits_service_asset(monkeypatch):
+    monkeypatch.setattr(
+        port_scanning,
+        "resolve_public_destination",
+        lambda host: SimpleNamespace(addresses=["93.184.216.34"]),
+    )
+
+    class BannerProber:
+        def is_open(self, ip, port, timeout):
+            return port == 22
+
+        def grab_banner(self, ip, port, timeout):
+            return "SSH-2.0-OpenSSH_8.9p1" if port == 22 else None
+
+    agent = PortScanningAgent(
+        prober=BannerProber(),
+        ports=((22, "ssh"), (80, "http")),
+    )
+    result = agent.execute(make_context())
+
+    assert result.success is True
+    by_type = {c.asset_type: c for c in result.asset_candidates}
+    assert by_type["open_port"].value == "app.example.com:22"
+    assert by_type["service"].value == "SSH-2.0-OpenSSH_8.9p1"
+    assert by_type["service"].metadata["source"] == "python_banner"

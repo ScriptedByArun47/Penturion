@@ -16,11 +16,13 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+from app.config import settings
 from app.scanners.agent_context import AgentExecutionContext, AssetCandidate
 from app.scanners.agent_result import AgentResult
 from app.scanners.checks._http_helper import collect_target_urls
 from app.scanners.executor import AgentExecutionCancelled
 from app.scanners.scope import ScopeValidationError, validate_target_in_scope
+from app.scanners.tool_runner import resolve_tool_binary
 from app.scanners.transport.pinned_http import create_pinned_client
 
 
@@ -29,23 +31,71 @@ COMMON_PATHS: tuple[str, ...] = (
     "/sitemap.xml",
     "/api",
     "/api/v1",
+    "/api/v2",
+    "/api-docs",
+    "/v2/api-docs",
     "/admin",
     "/login",
     "/dashboard",
+    "/portal",
     "/graphql",
     "/swagger",
     "/swagger-ui.html",
     "/openapi.json",
+    "/actuator",
+    "/actuator/health",
     "/health",
     "/metrics",
     "/status",
+    "/server-status",
+    "/console",
+    "/debug",
+    "/trace",
     "/.well-known/security.txt",
     "/uploads",
     "/backup",
+    "/config",
+    "/logs",
     "/dev",
+    "/staging",
+    "/internal",
+    "/static",
+    "/assets",
+    "/wp-admin",
+    "/wp-login.php",
+    "/phpmyadmin",
 )
 
 DISCOVERED_STATUS_CODES = {200, 301, 302, 401, 403}
+
+
+def load_wordlist_paths(
+    wordlist_path: str | None,
+    default_paths: tuple[str, ...],
+    max_entries: int = 1000,
+) -> tuple[str, ...]:
+    """Load custom wordlist entries if configured and readable, else return default_paths."""
+    if not wordlist_path:
+        return default_paths
+    candidate = Path(wordlist_path).expanduser()
+    if not candidate.is_file():
+        return default_paths
+    loaded: list[str] = []
+    seen: set[str] = set()
+    try:
+        for raw_line in candidate.read_text(encoding="utf-8", errors="ignore").splitlines():
+            word = raw_line.strip()
+            if not word or word.startswith("#"):
+                continue
+            normalized = word if word.startswith("/") else f"/{word}"
+            if normalized not in seen:
+                seen.add(normalized)
+                loaded.append(normalized)
+                if len(loaded) >= max_entries:
+                    break
+    except OSError:
+        return default_paths
+    return tuple(loaded) if loaded else default_paths
 
 
 class DirectoryDiscoveryAgent:
@@ -58,10 +108,27 @@ class DirectoryDiscoveryAgent:
         client_factory: Callable[[float], httpx.Client] | None = None,
         paths: tuple[str, ...] = COMMON_PATHS,
         enable_external_tool: bool = True,
+        wordlist_path: str | None = None,
     ) -> None:
+        self._custom_paths = paths is not COMMON_PATHS
         self._client_factory = client_factory
         self._paths = paths
         self._enable_external_tool = enable_external_tool
+        self._wordlist_path = wordlist_path
+
+    def _effective_paths(self, context: AgentExecutionContext, max_entries: int) -> tuple[str, ...]:
+        if self._custom_paths:
+            return self._paths
+        wl = (
+            self._wordlist_path
+            or (
+                str(context.metadata.get("wordlist_path"))
+                if context.metadata.get("wordlist_path")
+                else None
+            )
+            or settings.directory_wordlist_path
+        )
+        return load_wordlist_paths(wl, self._paths, max_entries=max_entries)
 
     def _run_ffuf(
         self,
@@ -70,14 +137,12 @@ class DirectoryDiscoveryAgent:
         timeout_seconds: float,
     ) -> list[AssetCandidate] | None:
         """Run ffuf with -ac auto-calibration if installed; return None to fall back."""
-        if os.getenv("PENTURION_DISABLE_EXTERNAL_TOOLS") == "1":
-            return None
-        ffuf_bin = shutil.which("ffuf")
+        ffuf_bin = resolve_tool_binary("ffuf")
         if not ffuf_bin:
             return None
 
         clean_base = base_url.rstrip("/")
-        words = [p.lstrip("/") for p in self._paths if p.lstrip("/")]
+        words = [p.lstrip("/") for p in self._effective_paths(context, max_entries=2000) if p.lstrip("/")]
         if not words:
             return []
 
@@ -228,7 +293,7 @@ class DirectoryDiscoveryAgent:
                         client, base_url, context, hostname, per_request_timeout
                     )
 
-                    for path in self._paths:
+                    for path in self._effective_paths(context, max_entries=120):
                         if context.cancel_event.is_set():
                             raise AgentExecutionCancelled(
                                 "Directory discovery was cancelled."

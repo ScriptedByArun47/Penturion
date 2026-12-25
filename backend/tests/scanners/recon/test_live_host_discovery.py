@@ -121,3 +121,39 @@ def test_respects_cancellation():
 
     with pytest.raises(AgentExecutionCancelled):
         agent.execute(make_context(cancel_event=cancel))
+
+
+def test_a03_parses_httpx_jsonl_and_emits_technologies():
+    import json
+
+    in_scope = json.dumps(
+        {
+            "url": "https://app.example.com",
+            "status_code": 200,
+            "title": "App Portal",
+            "content_length": 2048,
+            "webserver": "nginx/1.18.0",
+            "tech": ["Nginx", "React"],
+        }
+    )
+    out_of_scope = json.dumps(
+        {
+            "url": "https://evil.other.com",
+            "status_code": 200,
+        }
+    )
+
+    agent = LiveHostDiscoveryAgent(
+        enable_external_tool=True,
+        httpx_runner=lambda hosts, timeout, rl, http_to: [in_scope, out_of_scope],
+    )
+    result = agent.execute(make_context())
+
+    assert result.success is True
+    live_hosts = [c for c in result.asset_candidates if c.asset_type == "live_host"]
+    techs = [c for c in result.asset_candidates if c.asset_type == "technology"]
+    assert len(live_hosts) == 1
+    assert live_hosts[0].value == "https://app.example.com/"
+    assert live_hosts[0].metadata["title"] == "App Portal"
+    assert live_hosts[0].metadata["source"] == "httpx"
+    assert {t.value for t in techs} == {"Nginx", "React"}

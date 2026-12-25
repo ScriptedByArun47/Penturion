@@ -76,6 +76,13 @@ def request_urls(
         lambda timeout: create_pinned_client(timeout=timeout)
     )
 
+    raw_auth = context.metadata.get("auth_headers")
+    auth_headers: dict[str, str] | None = (
+        {str(k): str(v) for k, v in raw_auth.items()}
+        if isinstance(raw_auth, dict) and raw_auth
+        else None
+    )
+
     responses: list[tuple[str, httpx.Response]] = []
     client = factory(per_request_timeout)
     try:
@@ -93,7 +100,11 @@ def request_urls(
                 continue
 
             try:
-                response = client.request(method, url)
+                response = (
+                    client.request(method, url, headers=auth_headers)
+                    if auth_headers
+                    else client.request(method, url)
+                )
                 responses.append((url, response))
             except httpx.HTTPError:
                 continue

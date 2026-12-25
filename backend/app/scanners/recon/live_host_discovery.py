@@ -1,7 +1,9 @@
-"""A03 Live Host Discovery agent."""
+"""A03 Live Host Discovery agent (ProjectDiscovery httpx + pinned_http fallback)."""
 
 from __future__ import annotations
 
+import json
+import subprocess
 import time
 from typing import Callable
 from urllib.parse import urlsplit
@@ -17,7 +19,126 @@ from app.scanners.scope import (
     normalize_hostname,
     validate_target_in_scope,
 )
+from app.scanners.tool_runner import resolve_tool_binary
 from app.scanners.transport.pinned_http import create_pinned_client
+
+
+def parse_httpx_jsonl(
+    lines: list[str],
+    context: AgentExecutionContext,
+) -> list[AssetCandidate]:
+    """Parse ProjectDiscovery httpx -json output into live_host & technology candidates."""
+    candidates: list[AssetCandidate] = []
+    seen_hosts: set[str] = set()
+    seen_tech: set[tuple[str, str]] = set()
+
+    for raw in lines:
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+
+        raw_url = obj.get("url")
+        if not isinstance(raw_url, str) or not raw_url:
+            continue
+        probe_url = raw_url if raw_url.endswith("/") or urlsplit(raw_url).path else f"{raw_url}/"
+
+        try:
+            validate_target_in_scope(
+                probe_url,
+                context.authorized_value,
+                context.target_type,
+            )
+        except ScopeValidationError:
+            continue
+
+        parsed = urlsplit(probe_url)
+        hostname = (parsed.hostname or "").lower()
+        if not hostname or hostname in seen_hosts:
+            continue
+        seen_hosts.add(hostname)
+
+        techs = obj.get("tech") if isinstance(obj.get("tech"), list) else []
+        meta: dict[str, object] = {
+            "host": hostname,
+            "scheme": parsed.scheme.lower(),
+            "status_code": obj.get("status_code") or obj.get("status-code"),
+            "title": obj.get("title"),
+            "content_length": obj.get("content_length") or obj.get("content-length"),
+            "webserver": obj.get("webserver"),
+            "source": "httpx",
+        }
+        if techs:
+            meta["technologies"] = techs
+
+        candidates.append(
+            AssetCandidate(
+                value=probe_url,
+                asset_type="live_host",
+                metadata=meta,
+            )
+        )
+
+        for tech in techs:
+            if not isinstance(tech, str) or not tech.strip():
+                continue
+            key = (tech.strip().lower(), probe_url)
+            if key in seen_tech:
+                continue
+            seen_tech.add(key)
+            candidates.append(
+                AssetCandidate(
+                    value=tech.strip(),
+                    asset_type="technology",
+                    metadata={"url": probe_url, "source": "httpx"},
+                )
+            )
+
+    return candidates
+
+
+def _run_httpx_cli(
+    hostnames: list[str],
+    timeout_seconds: float,
+    rate_limit: int,
+    http_timeout: int,
+) -> list[str] | None:
+    httpx_bin = resolve_tool_binary("httpx")
+    if not httpx_bin or not hostnames:
+        return None
+
+    cmd = [
+        httpx_bin,
+        "-silent",
+        "-json",
+        "-title",
+        "-status-code",
+        "-tech-detect",
+        "-content-length",
+        "-rl",
+        str(max(1, rate_limit)),
+        "-timeout",
+        str(max(1, http_timeout)),
+    ]
+    try:
+        proc = subprocess.run(
+            cmd,
+            input="\n".join(hostnames) + "\n",
+            capture_output=True,
+            text=True,
+            timeout=float(max(10.0, min(timeout_seconds, 90.0))),
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+    return proc.stdout.splitlines()
 
 
 class LiveHostDiscoveryAgent:
@@ -28,10 +149,15 @@ class LiveHostDiscoveryAgent:
     def __init__(
         self,
         client_factory: Callable[[float], httpx.Client] | None = None,
+        enable_external_tool: bool = True,
+        httpx_runner: Callable[[list[str], float, int, int], list[str] | None] | None = None,
     ) -> None:
+        self._custom_client = client_factory is not None
         self._client_factory = client_factory or (
             lambda timeout: create_pinned_client(timeout=timeout)
         )
+        self._enable_external_tool = enable_external_tool
+        self._httpx_runner = httpx_runner
 
     def _collect_hostnames(self, context: AgentExecutionContext) -> list[str]:
         hostnames: list[str] = []
@@ -76,6 +202,25 @@ class LiveHostDiscoveryAgent:
         if not hostnames:
             return AgentResult(agent_id=self.agent_id, success=True)
 
+        # 1. Optional ProjectDiscovery httpx CLI probe when no custom client_factory is injected
+        if self._enable_external_tool and not self._custom_client:
+            rate_limit = int(context.metadata.get("requests_per_second") or 15)
+            http_timeout = int(context.metadata.get("http_timeout_seconds") or 10)
+            runner = self._httpx_runner or _run_httpx_cli
+            httpx_lines = runner(
+                hostnames,
+                float(context.timeout_seconds),
+                rate_limit,
+                http_timeout,
+            )
+            if httpx_lines is not None:
+                return AgentResult(
+                    agent_id=self.agent_id,
+                    success=True,
+                    asset_candidates=tuple(parse_httpx_jsonl(httpx_lines, context)),
+                )
+
+        # 2. Pure-Python pinned_http fallback
         deadline = time.monotonic() + context.timeout_seconds
         candidates: list[AssetCandidate] = []
         per_request_timeout = min(10.0, float(context.timeout_seconds))

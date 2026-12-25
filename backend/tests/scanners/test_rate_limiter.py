@@ -71,17 +71,17 @@ def test_ffuf_katana_nuclei_receive_settings_rate_limit(monkeypatch):
         seen_cmds.append(cmd)
         return FakeProc()
 
-    monkeypatch.setattr(directory_discovery.shutil, "which", lambda name: "/usr/bin/ffuf")
+    monkeypatch.setattr(directory_discovery, "resolve_tool_binary", lambda name: "/usr/bin/ffuf")
     monkeypatch.setattr(directory_discovery.subprocess, "run", fake_run)
     DirectoryDiscoveryAgent(
         enable_external_tool=True,
     )._run_ffuf("https://app.example.com/", _make_context(rps=7, timeout_sec=19), 30.0)
 
-    monkeypatch.setattr(web_crawling.shutil, "which", lambda name: "/usr/bin/katana")
+    monkeypatch.setattr(web_crawling, "resolve_tool_binary", lambda name: "/usr/bin/katana")
     monkeypatch.setattr(web_crawling.subprocess, "run", fake_run)
     WebCrawlingAgent(enable_external_tool=True).execute(_make_context(rps=7, timeout_sec=19))
 
-    monkeypatch.setattr("app.scanners.checks.cve_detection.shutil.which", lambda name: "/usr/bin/nuclei")
+    monkeypatch.setattr("app.scanners.checks.cve_detection.resolve_tool_binary", lambda name: "/usr/bin/nuclei")
     monkeypatch.setattr("app.scanners.checks.cve_detection.subprocess.run", fake_run)
     CVEDetectionAgent(enable_external_tool=True).execute(_make_context(rps=7, timeout_sec=19))
 

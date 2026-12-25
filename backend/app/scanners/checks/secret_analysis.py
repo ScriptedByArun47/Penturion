@@ -17,6 +17,7 @@ from app.scanners.agent_context import AgentExecutionContext
 from app.scanners.agent_result import AgentResult
 from app.scanners.base import ScanFinding
 from app.scanners.executor import AgentExecutionCancelled
+from app.scanners.tool_runner import resolve_tool_binary
 
 
 SECRET_PATTERNS: tuple[tuple[str, str, re.Pattern[str], bool], ...] = (
@@ -168,10 +169,7 @@ class SecretAnalysisAgent:
         if self._gitleaks_runner is not None:
             return self._gitleaks_runner(scan_dir)
 
-        if os.getenv("PENTURION_DISABLE_EXTERNAL_TOOLS") == "1":
-            return None
-
-        gitleaks_bin = shutil.which("gitleaks")
+        gitleaks_bin = resolve_tool_binary("gitleaks")
         if not gitleaks_bin:
             return None
 

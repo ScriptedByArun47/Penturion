@@ -15,6 +15,8 @@ class Settings(BaseSettings):
     database_url: str = f"sqlite:///{(PROJECT_ROOT / 'data' / 'penturion.db').as_posix()}"
     data_dir: Path = PROJECT_ROOT / "data"
     log_level: str = "INFO"
+    tools_bin_dir: str | None = None
+    directory_wordlist_path: str | None = None
     jwt_secret_key: str
     access_token_expire_minutes: int = 15
 

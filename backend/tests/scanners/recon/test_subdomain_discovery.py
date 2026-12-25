@@ -141,6 +141,32 @@ def test_subfinder_succeeds_even_if_crtsh_provider_fails(context):
     )
 
 
+def test_merges_assetfinder_amass_and_archive_sources(context):
+    provider = Mock()
+    provider.discover.return_value = ["crt.example.com"]
+
+    agent = SubdomainDiscoveryAgent(
+        provider,
+        enable_external_tool=True,
+        subfinder_runner=lambda d, t: ["sub.example.com"],
+        extra_tool_runners=(
+            lambda d, t: ["asset.example.com"],
+            lambda d, t: ["amass.example.com"],
+            lambda d, t: ["wayback.example.com", "evil.other.com"],
+        ),
+    )
+    result = agent.execute(context)
+
+    assert result.success is True
+    assert result.asset_candidates == (
+        AssetCandidate("amass.example.com", "subdomain"),
+        AssetCandidate("asset.example.com", "subdomain"),
+        AssetCandidate("crt.example.com", "subdomain"),
+        AssetCandidate("sub.example.com", "subdomain"),
+        AssetCandidate("wayback.example.com", "subdomain"),
+    )
+
+
 
 
 from app.scanners.executor import AgentExecutionCancelled
@@ -241,4 +267,30 @@ def test_subfinder_succeeds_even_if_crtsh_provider_fails(context):
     assert result.success is True
     assert result.asset_candidates == (
         AssetCandidate("portal.example.com", "subdomain"),
+    )
+
+
+def test_merges_assetfinder_amass_and_archive_sources(context):
+    provider = Mock()
+    provider.discover.return_value = ["crt.example.com"]
+
+    agent = SubdomainDiscoveryAgent(
+        provider,
+        enable_external_tool=True,
+        subfinder_runner=lambda d, t: ["sub.example.com"],
+        extra_tool_runners=(
+            lambda d, t: ["asset.example.com"],
+            lambda d, t: ["amass.example.com"],
+            lambda d, t: ["wayback.example.com", "evil.other.com"],
+        ),
+    )
+    result = agent.execute(context)
+
+    assert result.success is True
+    assert result.asset_candidates == (
+        AssetCandidate("amass.example.com", "subdomain"),
+        AssetCandidate("asset.example.com", "subdomain"),
+        AssetCandidate("crt.example.com", "subdomain"),
+        AssetCandidate("sub.example.com", "subdomain"),
+        AssetCandidate("wayback.example.com", "subdomain"),
     )

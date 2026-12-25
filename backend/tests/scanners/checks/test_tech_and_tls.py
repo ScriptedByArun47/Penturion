@@ -91,3 +91,35 @@ def test_a12_flags_weak_tls_cipher_suite():
     assert f.title == "Weak TLS cipher suite negotiated"
     assert f.severity == "medium"
     assert "DES-CBC" in f.evidence["weak_indicators"]
+
+
+def test_a06_parses_whatweb_json_and_bootstrap_express():
+    import json
+    from app.scanners.checks.technology_fingerprinting import parse_whatweb_json
+
+    ww_json = json.dumps(
+        [
+            {
+                "target": "https://app.example.com/",
+                "plugins": {
+                    "Nginx": {"version": ["1.24.0"]},
+                    "Title": {"string": ["Home"]},
+                },
+            }
+        ]
+    )
+    assert parse_whatweb_json(ww_json) == [("Nginx/1.24.0", "https://app.example.com/")]
+
+    html = '<link href="/bootstrap-5.3.2.min.css" /><script>SwaggerUIBundle()</script>'
+    transport = httpx.MockTransport(
+        lambda req: httpx.Response(
+            200,
+            headers=[("set-cookie", "connect.sid=xyz; Path=/"), ("x-nextjs-cache", "HIT")],
+            text=html,
+        )
+    )
+    factory = lambda timeout: httpx.Client(transport=transport, timeout=timeout)
+    res = TechnologyFingerprintingAgent(client_factory=factory).execute(make_context())
+    assert res.success is True
+    vals = {c.value for c in res.asset_candidates}
+    assert {"Express / Node.js", "Next.js", "Bootstrap/5.3.2", "Swagger UI"}.issubset(vals)

@@ -37,10 +37,20 @@ export interface Target {
   target_type: string;
   authorization_status: AuthorizationStatus;
   notes: string | null;
+  has_auth_headers?: boolean;
   created_at: string;
 }
-export interface TargetCreate { value: string; target_type: TargetType; notes?: string | null }
-export interface TargetUpdate { value?: string; notes?: string | null }
+export interface TargetCreate {
+  value: string;
+  target_type: TargetType;
+  notes?: string | null;
+  auth_headers?: Record<string, string> | null;
+}
+export interface TargetUpdate {
+  value?: string;
+  notes?: string | null;
+  auth_headers?: Record<string, string> | null;
+}
 
 // ---------- Authorization requests ----------
 export interface AuthorizationRequest {

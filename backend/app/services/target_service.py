@@ -28,6 +28,7 @@ def create_target(
         value=target_data.value,
         target_type=target_data.target_type,
         notes=target_data.notes,
+        auth_headers=target_data.auth_headers,
         authorization_status="pending",
     )
 

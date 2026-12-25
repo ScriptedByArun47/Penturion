@@ -31,6 +31,13 @@ def _ensure_schema_updates() -> None:
                 conn.execute(
                     text("ALTER TABLE findings ADD COLUMN in_report BOOLEAN NOT NULL DEFAULT 0")
                 )
+    if "targets" in inspector.get_table_names():
+        t_columns = {col["name"] for col in inspector.get_columns("targets")}
+        with engine.begin() as conn:
+            if "auth_headers" not in t_columns:
+                conn.execute(
+                    text("ALTER TABLE targets ADD COLUMN auth_headers JSON")
+                )
 
 
 @asynccontextmanager

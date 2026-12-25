@@ -18,6 +18,7 @@ from app.scanners.base import ScanFinding
 from app.scanners.checks._http_helper import collect_target_urls
 from app.scanners.executor import AgentExecutionCancelled
 from app.scanners.scope import ScopeValidationError, validate_target_in_scope
+from app.scanners.tool_runner import resolve_tool_binary
 
 
 @dataclass(frozen=True)
@@ -196,10 +197,7 @@ class CVEDetectionAgent:
         if self._nuclei_runner is not None:
             return self._nuclei_runner(urls, timeout_seconds)
 
-        if os.getenv("PENTURION_DISABLE_EXTERNAL_TOOLS") == "1":
-            return None
-
-        nuclei_bin = shutil.which("nuclei")
+        nuclei_bin = resolve_tool_binary("nuclei")
         if not nuclei_bin or not urls:
             return None
 

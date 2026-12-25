@@ -40,6 +40,7 @@ export default function Targets() {
   const [value, setValue] = useState("");
   const [targetType, setTargetType] = useState<TargetType>("domain");
   const [notes, setNotes] = useState("");
+  const [authHeader, setAuthHeader] = useState("");
   const [creating, setCreating] = useState(false);
 
   useEffect(() => {
@@ -118,15 +119,28 @@ export default function Targets() {
     setError(null);
     setNotice(null);
     try {
+      let parsedAuth: Record<string, string> | null = null;
+      if (authHeader.trim()) {
+        const idx = authHeader.indexOf(":");
+        if (idx > 0) {
+          const k = authHeader.slice(0, idx).trim();
+          const v = authHeader.slice(idx + 1).trim();
+          if (k && v) parsedAuth = { [k]: v };
+        } else {
+          parsedAuth = { Cookie: authHeader.trim() };
+        }
+      }
       const created = await createTarget(projectId, {
         value: value.trim(),
         target_type: targetType,
         notes: notes.trim() || null,
+        auth_headers: parsedAuth,
       });
       setTargets((prev) => [...prev, created]);
       setSelectedTargetId(created.id);
       setValue("");
       setNotes("");
+      setAuthHeader("");
       setNotice(`Target "${created.value}" added.`);
     } catch (err) {
       setError(errorMessage(err));
@@ -221,7 +235,14 @@ export default function Targets() {
             onChange={(e) => setNotes(e.target.value)}
             placeholder="Notes (optional)"
             maxLength={5000}
-            style={{ flex: 2, minWidth: 180 }}
+            style={{ flex: 2, minWidth: 160 }}
+          />
+          <input
+            value={authHeader}
+            onChange={(e) => setAuthHeader(e.target.value)}
+            placeholder="Auth header (e.g. Cookie: sid=... or Authorization: Bearer ...)"
+            maxLength={2000}
+            style={{ flex: 2, minWidth: 200 }}
           />
           <button type="submit" disabled={creating}>
             {creating ? "Adding..." : "Add target"}
@@ -262,7 +283,12 @@ export default function Targets() {
                         onClick={() => setSelectedTargetId(t.id)}
                         style={{ cursor: "pointer" }}
                       >
-                        <td><strong>{t.value}</strong></td>
+                        <td>
+                          <div className="toolbar" style={{ gap: 6 }}>
+                            <strong>{t.value}</strong>
+                            {t.has_auth_headers && <StatusBadge label="Auth" />}
+                          </div>
+                        </td>
                         <td style={{ textTransform: "capitalize" }}>{t.target_type}</td>
                         <td><StatusBadge label={t.authorization_status} /></td>
                         <td>{findingsCountByTarget.get(t.id) ?? 0}</td>

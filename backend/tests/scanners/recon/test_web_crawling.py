@@ -91,3 +91,59 @@ def test_a05_python_depth2_crawls_discovered_links():
         "https://app.example.com/portal": "url",
         "https://app.example.com/api/checkout": "endpoint",
     }
+
+
+def test_a05_authenticated_crawl_sends_auth_headers_and_extracts_post_forms():
+    seen_auth: list[str | None] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen_auth.append(req.headers.get("Authorization"))
+        if req.headers.get("Authorization") != "Bearer secret-jwt":
+            return httpx.Response(401, text="Unauthorized")
+        if req.url.path == "/dashboard":
+            return httpx.Response(
+                200,
+                text=(
+                    '<form action="/api/profile" method="POST">'
+                    '<input name="email" type="email" />'
+                    '<input name="role" type="text" />'
+                    "</form>"
+                ),
+            )
+        return httpx.Response(200, text='<a href="/dashboard">Dashboard</a>')
+
+    transport = httpx.MockTransport(handler)
+    factory = lambda timeout: httpx.Client(transport=transport, timeout=timeout)
+
+    asset = DiscoveredAsset(
+        value="https://app.example.com/",
+        asset_type="live_host",
+        source_agent="A03",
+        discovered_at=datetime.now(timezone.utc),
+        scope_status="in_scope",
+    )
+    ctx = AgentExecutionContext(
+        scan_id="scan-auth-crawl",
+        target="example.com",
+        target_type="domain",
+        authorized_value="example.com",
+        timeout_seconds=30,
+        cancel_event=Event(),
+        request_limiter=FakeLimiter(),
+        discovered_assets=(asset,),
+        metadata={"auth_headers": {"Authorization": "Bearer secret-jwt"}},
+    )
+
+    result = WebCrawlingAgent(
+        client_factory=factory,
+        max_depth=2,
+        enable_external_tool=False,
+    ).execute(ctx)
+
+    assert result.success is True
+    assert all(h == "Bearer secret-jwt" for h in seen_auth)
+    endpoints = [c for c in result.asset_candidates if c.asset_type == "endpoint"]
+    assert len(endpoints) == 1
+    assert endpoints[0].value == "https://app.example.com/api/profile"
+    assert endpoints[0].metadata["method"] == "POST"
+    assert endpoints[0].metadata["form_params"] == ["email", "role"]

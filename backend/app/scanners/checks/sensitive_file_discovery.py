@@ -207,7 +207,28 @@ class SensitiveFileDiscoveryAgent:
 
         try:
             base_urls = collect_target_urls(context)
-            if not base_urls:
+            dir_urls: list[str] = []
+            seen_dirs: set[str] = set()
+            for asset in context.discovered_assets:
+                if asset.scope_status not in (None, "in_scope"):
+                    continue
+                if asset.asset_type == "directory":
+                    try:
+                        validate_target_in_scope(
+                            asset.value,
+                            context.authorized_value,
+                            context.target_type,
+                        )
+                    except ScopeValidationError:
+                        continue
+                    norm_dir = asset.value.rstrip("/") + "/"
+                    if norm_dir not in seen_dirs:
+                        seen_dirs.add(norm_dir)
+                        dir_urls.append(norm_dir)
+                        if len(dir_urls) >= 15:
+                            break
+
+            if not base_urls and not dir_urls:
                 return AgentResult(agent_id=self.agent_id, success=True)
 
             deadline = time.monotonic() + context.timeout_seconds
@@ -215,15 +236,27 @@ class SensitiveFileDiscoveryAgent:
             findings: list[ScanFinding] = []
             seen: set[str] = set()
 
+            probe_targets: list[tuple[str, bool]] = [
+                (u, False) for u in base_urls
+            ] + [
+                (d, True) for d in dir_urls if d not in base_urls
+            ]
+
             client = self._client_factory(per_request_timeout)
             try:
-                for base_url in base_urls:
+                for base_url, is_subdir in probe_targets:
                     hostname = urlsplit(base_url).hostname or ""
                     soft404 = self._baseline_soft404(
                         client, base_url, context, hostname, per_request_timeout
                     )
 
-                    for spec in self._sensitive_paths:
+                    specs_to_probe = (
+                        tuple(s for s in self._sensitive_paths if s.path in {"/.env", "/.git/HEAD", "/config.json", "/config.bak"})
+                        if is_subdir
+                        else self._sensitive_paths
+                    )
+
+                    for spec in specs_to_probe:
                         if context.cancel_event.is_set():
                             raise AgentExecutionCancelled(
                                 "Sensitive file discovery was cancelled."
@@ -235,7 +268,11 @@ class SensitiveFileDiscoveryAgent:
                                 error="Sensitive file discovery exceeded its timeout.",
                             )
 
-                        probe_url = urljoin(base_url, spec.path)
+                        probe_url = (
+                            urljoin(base_url, spec.path.lstrip("/"))
+                            if is_subdir
+                            else urljoin(base_url, spec.path)
+                        )
                         if probe_url in seen:
                             continue
 
