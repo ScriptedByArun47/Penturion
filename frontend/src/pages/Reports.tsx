@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { downloadReport, listReports } from "../api/reports";
 import { listFindings } from "../api/findings";
@@ -20,31 +20,31 @@ export default function Reports() {
   const [includeScope, setIncludeScope] = useState(true);
   const [includeEvidence, setIncludeEvidence] = useState(true);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const list = await listReports();
-      setReports(list);
-      setSelectedScanId((prev) =>
-        prev && list.some((r) => r.scan_id === prev) ? prev : list[0]?.scan_id ?? null,
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load reports.");
-    } finally {
-      setLoading(false);
-    }
+  useEffect(() => {
+    let cancelled = false;
+    listReports()
+      .then((list) => {
+        if (cancelled) return;
+        setReports(list);
+        setSelectedScanId((prev) =>
+          prev && list.some((r) => r.scan_id === prev) ? prev : list[0]?.scan_id ?? null,
+        );
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "Failed to load reports.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
-    void load();
-  }, [load]);
-
-  useEffect(() => {
-    if (!selectedScanId) {
-      setScanFindings([]);
-      return;
-    }
+    if (!selectedScanId) return;
     let cancelled = false;
     listFindings(selectedScanId)
       .then((list) => {

@@ -1,37 +1,49 @@
+import { lazy, Suspense } from "react";
 import { Route, Routes } from "react-router-dom";
 import AppLayout from "./components/layout/AppLayout";
 import ProtectedRoute from "./auth/ProtectedRoute";
 import { ThemeProvider } from "./theme/ThemeContext";
-import Login from "./pages/Login";
-import Register from "./pages/Register";
-import Overview from "./pages/Overview";
-import Projects from "./pages/Projects";
-import Targets from "./pages/Targets";
-import Authorization from "./pages/Authorization";
-import Scans from "./pages/Scans";
-import Findings from "./pages/Findings";
-import Reports from "./pages/Reports";
-import Settings from "./pages/Settings";
+
+const Login = lazy(() => import("./pages/Login"));
+const Register = lazy(() => import("./pages/Register"));
+const Overview = lazy(() => import("./pages/Overview"));
+const Projects = lazy(() => import("./pages/Projects"));
+const Targets = lazy(() => import("./pages/Targets"));
+const Authorization = lazy(() => import("./pages/Authorization"));
+const Scans = lazy(() => import("./pages/Scans"));
+const Findings = lazy(() => import("./pages/Findings"));
+const Reports = lazy(() => import("./pages/Reports"));
+const Settings = lazy(() => import("./pages/Settings"));
+
+function PageFallback() {
+  return (
+    <div className="card">
+      <div className="empty">Loading...</div>
+    </div>
+  );
+}
 
 export default function App() {
   return (
     <ThemeProvider>
-      <Routes>
-        <Route path="/login" element={<Login />} />
-        <Route path="/register" element={<Register />} />
-        <Route element={<ProtectedRoute />}>
-          <Route element={<AppLayout />}>
-            <Route index element={<Overview />} />
-            <Route path="projects" element={<Projects />} />
-            <Route path="targets" element={<Targets />} />
-            <Route path="authorization" element={<Authorization />} />
-            <Route path="scans" element={<Scans />} />
-            <Route path="findings" element={<Findings />} />
-            <Route path="reports" element={<Reports />} />
-            <Route path="settings" element={<Settings />} />
+      <Suspense fallback={<PageFallback />}>
+        <Routes>
+          <Route path="/login" element={<Login />} />
+          <Route path="/register" element={<Register />} />
+          <Route element={<ProtectedRoute />}>
+            <Route element={<AppLayout />}>
+              <Route index element={<Overview />} />
+              <Route path="projects" element={<Projects />} />
+              <Route path="targets" element={<Targets />} />
+              <Route path="authorization" element={<Authorization />} />
+              <Route path="scans" element={<Scans />} />
+              <Route path="findings" element={<Findings />} />
+              <Route path="reports" element={<Reports />} />
+              <Route path="settings" element={<Settings />} />
+            </Route>
           </Route>
-        </Route>
-      </Routes>
+        </Routes>
+      </Suspense>
     </ThemeProvider>
   );
 }

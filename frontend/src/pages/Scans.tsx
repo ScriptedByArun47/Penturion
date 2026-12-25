@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   cancelScan,
@@ -51,8 +51,9 @@ const AGENT_GRAPH: AgentNodeDef[] = [
   { id: "A14", shortName: "Disclosure", fullName: "Info Disclosure", x: 470, y: 272, parents: ["A05"], edgeLabel: "URLs", scannerKeys: ["a14", "disclosure"] },
   { id: "A15", shortName: "Cookies", fullName: "Cookie Security", x: 470, y: 348, parents: ["A11"], edgeLabel: "cookies", scannerKeys: ["a15", "cookie"] },
 
-  // Column 4: secret analysis
+  // Column 4: secret & active parameter analysis
   { id: "A10", shortName: "Secrets", fullName: "Secret Analysis", x: 675, y: 120, parents: ["A09"], edgeLabel: "script text", scannerKeys: ["a10", "secret"] },
+  { id: "A17", shortName: "Parameters", fullName: "Active Parameter Analysis", x: 675, y: 245, parents: ["A05", "A09"], edgeLabel: "endpoints", scannerKeys: ["a17", "param"] },
 ];
 
 const SEV_RANK: Record<string, number> = {
@@ -127,52 +128,47 @@ export default function Scans() {
   const [focusCenter, setFocusCenter] = useState<{ x: number; y: number } | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [scanList, projectList, requestList] = await Promise.all([
-        listScans(),
-        listProjects(),
-        listAuthorizationRequests(),
-      ]);
-      const targetLists = await Promise.all(
-        projectList.map((p) => listTargets(p.id).catch(() => [] as Target[])),
-      );
-      const allTargets = targetLists.flat();
-      setScans(scanList);
-      setTargets(allTargets);
-      setRequests(requestList);
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([
+      listScans(),
+      listProjects(),
+      listAuthorizationRequests(),
+    ])
+      .then(async ([scanList, projectList, requestList]) => {
+        const targetLists = await Promise.all(
+          projectList.map((p) => listTargets(p.id).catch(() => [] as Target[])),
+        );
+        if (cancelled) return;
+        setScans(scanList);
+        setTargets(targetLists.flat());
+        setRequests(requestList);
 
-      const approved = requestList.filter((r) => r.status === "approved");
-      setSelectedRequestId((prev) => {
-        if (requestedTargetId) {
-          const match = approved.find((r) => r.target_id === requestedTargetId);
-          if (match) return match.id;
-        }
-        return prev && approved.some((r) => r.id === prev) ? prev : approved[0]?.id ?? "";
+        const approved = requestList.filter((r) => r.status === "approved");
+        setSelectedRequestId((prev) => {
+          if (requestedTargetId) {
+            const match = approved.find((r) => r.target_id === requestedTargetId);
+            if (match) return match.id;
+          }
+          return prev && approved.some((r) => r.id === prev) ? prev : approved[0]?.id ?? "";
+        });
+        setSelectedScanId((prev) =>
+          prev && scanList.some((s) => s.id === prev) ? prev : scanList[0]?.id ?? null,
+        );
+      })
+      .catch((err) => {
+        if (!cancelled) setError(errorMessage(err));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
       });
-      setSelectedScanId((prev) =>
-        prev && scanList.some((s) => s.id === prev) ? prev : scanList[0]?.id ?? null,
-      );
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setLoading(false);
-    }
+    return () => {
+      cancelled = true;
+    };
   }, [requestedTargetId]);
 
   useEffect(() => {
-    void loadData();
-  }, [loadData]);
-
-  useEffect(() => {
-    if (!selectedScanId) {
-      setSelectedScan(null);
-      setScanFindings([]);
-      setScanExecutions([]);
-      return;
-    }
+    if (!selectedScanId) return;
     let cancelled = false;
     Promise.all([
       getScan(selectedScanId),
@@ -547,7 +543,7 @@ export default function Scans() {
         <div className="kpi-card">
           <span className="kpi-label">Agents done</span>
           <span className="kpi-value">
-            {doneAgents || scanExecutions.length} / 16
+            {doneAgents || scanExecutions.length} / {AGENT_GRAPH.length}
           </span>
         </div>
         <div className="kpi-card">
@@ -663,7 +659,7 @@ export default function Scans() {
               <span className="live-dot" />
               <span>
                 <strong>{selectedScan?.status === "queued" ? "Queued" : "Scanning"}</strong> &middot;{" "}
-                {doneAgents} of 16 agents finished &middot; Elapsed {formatClock(totalDurationSec)}
+                {doneAgents} of {AGENT_GRAPH.length} agents finished &middot; Elapsed {formatClock(totalDurationSec)}
               </span>
               <div
                 style={{
@@ -678,7 +674,7 @@ export default function Scans() {
                   className="gantt-bar-running"
                   style={{
                     height: "100%",
-                    width: `${Math.max(8, Math.round((doneAgents / 16) * 100))}%`,
+                    width: `${Math.max(8, Math.round((doneAgents / AGENT_GRAPH.length) * 100))}%`,
                     transition: "width 0.4s ease",
                   }}
                 />

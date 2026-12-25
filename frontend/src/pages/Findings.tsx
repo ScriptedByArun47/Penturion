@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   analyzeFinding,
@@ -24,31 +24,40 @@ export default function Findings() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [evidenceData, setEvidenceData] = useState<Record<string, unknown> | null>(null);
-  const [analysis, setAnalysis] = useState<FindingAnalysis | null>(null);
+  const [evidenceState, setEvidenceState] = useState<{
+    id: string;
+    data: Record<string, unknown>;
+  } | null>(null);
+  const [analysisState, setAnalysisState] = useState<{
+    id: string;
+    data: FindingAnalysis;
+  } | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [retestScanId, setRetestScanId] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const severity = severityFilter === "all" ? undefined : severityFilter;
-      const list = await listFindings(undefined, severity);
-      setFindings(list);
-      setSelectedId((prev) =>
-        prev && list.some((f) => f.id === prev) ? prev : list[0]?.id ?? null,
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load findings.");
-    } finally {
-      setLoading(false);
-    }
-  }, [severityFilter]);
-
   useEffect(() => {
-    void load();
-  }, [load]);
+    let cancelled = false;
+    const severity = severityFilter === "all" ? undefined : severityFilter;
+    listFindings(undefined, severity)
+      .then((list) => {
+        if (cancelled) return;
+        setFindings(list);
+        setSelectedId((prev) =>
+          prev && list.some((f) => f.id === prev) ? prev : list[0]?.id ?? null,
+        );
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "Failed to load findings.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [severityFilter]);
 
   const selectedFinding = useMemo(
     () => findings.find((f) => f.id === selectedId) ?? null,
@@ -56,23 +65,27 @@ export default function Findings() {
   );
 
   useEffect(() => {
-    if (!selectedFinding) {
-      setEvidenceData(null);
-      setAnalysis(null);
-      return;
-    }
-    setAnalysis(null);
-    setEvidenceData(selectedFinding.evidence ?? null);
+    if (!selectedFinding) return;
     let cancelled = false;
-    getFindingEvidence(selectedFinding.id)
+    const findingId = selectedFinding.id;
+    getFindingEvidence(findingId)
       .then((data) => {
-        if (!cancelled) setEvidenceData(data);
+        if (!cancelled) setEvidenceState({ id: findingId, data });
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
   }, [selectedFinding]);
+
+  const evidenceData =
+    selectedFinding && evidenceState?.id === selectedFinding.id
+      ? evidenceState.data
+      : selectedFinding?.evidence ?? null;
+  const analysis =
+    selectedFinding && analysisState?.id === selectedFinding.id
+      ? analysisState.data
+      : null;
 
   const filteredFindings = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -142,7 +155,8 @@ export default function Findings() {
     setAnalyzing(true);
     setError(null);
     try {
-      setAnalysis(await analyzeFinding(selectedFinding.id));
+      const res = await analyzeFinding(selectedFinding.id);
+      setAnalysisState({ id: selectedFinding.id, data: res });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to analyze finding.");
     } finally {

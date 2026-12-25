@@ -31,32 +31,54 @@ export default function Projects() {
   const [description, setDescription] = useState("");
   const [creating, setCreating] = useState(false);
 
+  const fetchAll = useCallback(async () => {
+    const [projectList, scanList, findingList] = await Promise.all([
+      listProjects(),
+      listScans().catch(() => [] as Scan[]),
+      listFindings().catch(() => [] as Finding[]),
+    ]);
+    const targetLists = await Promise.all(
+      projectList.map((p) => listTargets(p.id).catch(() => [] as Target[])),
+    );
+    return { projectList, targets: targetLists.flat(), scanList, findingList };
+  }, []);
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [projectList, scanList, findingList] = await Promise.all([
-        listProjects(),
-        listScans().catch(() => [] as Scan[]),
-        listFindings().catch(() => [] as Finding[]),
-      ]);
-      const targetLists = await Promise.all(
-        projectList.map((p) => listTargets(p.id).catch(() => [] as Target[])),
-      );
-      setProjects(projectList);
-      setTargets(targetLists.flat());
-      setScans(scanList);
-      setFindings(findingList);
+      const data = await fetchAll();
+      setProjects(data.projectList);
+      setTargets(data.targets);
+      setScans(data.scanList);
+      setFindings(data.findingList);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [fetchAll]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    let cancelled = false;
+    fetchAll()
+      .then((data) => {
+        if (cancelled) return;
+        setProjects(data.projectList);
+        setTargets(data.targets);
+        setScans(data.scanList);
+        setFindings(data.findingList);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(errorMessage(err));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [fetchAll]);
 
   const filteredProjects = useMemo(() => {
     const q = search.trim().toLowerCase();

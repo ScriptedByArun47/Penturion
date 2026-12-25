@@ -12,6 +12,7 @@ from app.scanners.agent_context import (
 )
 from app.scanners.agent_result import AgentResult
 from app.scanners.base import ScanFinding
+from app.scanners.checks.active_parameter_analysis import ActiveParameterAnalysisAgent
 from app.scanners.checks.cookie_security import CookieSecurityAgent
 from app.scanners.checks.cve_detection import CVEDetectionAgent
 from app.scanners.checks.http_method_analysis import HTTPMethodAnalysisAgent
@@ -53,6 +54,7 @@ def build_default_agent_implementations() -> dict[str, SecurityAgent]:
         "A14": InformationDisclosureAgent(),
         "A15": CookieSecurityAgent(),
         "A16": HTTPMethodAnalysisAgent(),
+        "A17": ActiveParameterAnalysisAgent(),
     }
 
 

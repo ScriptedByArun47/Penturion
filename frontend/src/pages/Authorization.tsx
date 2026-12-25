@@ -49,18 +49,8 @@ export default function Authorization() {
   const [reviewReason, setReviewReason] = useState("");
   const [reviewing, setReviewing] = useState(false);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [projectList, requestList] = await Promise.all([
-        listProjects(),
-        listAuthorizationRequests(),
-      ]);
-      const targetLists = await Promise.all(
-        projectList.map((p) => listTargets(p.id).catch(() => [] as Target[])),
-      );
-      const allTargets = targetLists.flat();
+  const applyLoaded = useCallback(
+    (allTargets: Target[], requestList: AuthorizationRequest[]) => {
       setTargets(allTargets);
       setRequests(requestList);
       setTargetId((prev) => prev || requestedTargetId || allTargets[0]?.id || "");
@@ -72,16 +62,51 @@ export default function Authorization() {
         }
         return requestList.find((r) => r.status === "pending")?.id ?? requestList[0]?.id ?? null;
       });
+    },
+    [requestedTargetId],
+  );
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [projectList, requestList] = await Promise.all([
+        listProjects(),
+        listAuthorizationRequests(),
+      ]);
+      const targetLists = await Promise.all(
+        projectList.map((p) => listTargets(p.id).catch(() => [] as Target[])),
+      );
+      applyLoaded(targetLists.flat(), requestList);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
       setLoading(false);
     }
-  }, [requestedTargetId]);
+  }, [applyLoaded]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    let cancelled = false;
+    (async () => {
+      try {
+        const [projectList, requestList] = await Promise.all([
+          listProjects(),
+          listAuthorizationRequests(),
+        ]);
+        const targetLists = await Promise.all(
+          projectList.map((p) => listTargets(p.id).catch(() => [] as Target[])),
+        );
+        if (!cancelled) applyLoaded(targetLists.flat(), requestList);
+      } catch (err) {
+        if (!cancelled) setError(errorMessage(err));
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [applyLoaded]);
 
   const targetById = useMemo(
     () => new Map(targets.map((t) => [t.id, t])),

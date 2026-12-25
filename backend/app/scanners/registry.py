@@ -236,6 +236,19 @@ _AGENT_DEFINITIONS = (
         timeout_seconds=30,
         enabled=True,
     ),
+    AgentDefinition(
+        agent_id="A17",
+        name="Active Parameter Analysis",
+        description="Analyze parameterized endpoints for open redirect, unencoded reflection, and DB errors.",
+        dependencies=("A05", "A09"),
+        input_types=("urls", "endpoints"),
+        output_types=("parameter_findings",),
+        network_access=True,
+        requires_scope_validation=True,
+        retry_safe=False,
+        timeout_seconds=120,
+        enabled=True,
+    ),
 )
 
 

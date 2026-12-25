@@ -32,9 +32,9 @@ def make_context():
     )
 
 
-def test_all_16_agents_enabled_and_mapped():
+def test_all_17_agents_enabled_and_mapped():
     enabled = get_enabled_agents()
-    assert len(enabled) == 16
+    assert len(enabled) == 17
     assert {a.agent_id for a in enabled} == set(AGENT_REGISTRY.keys())
 
     impls = build_default_agent_implementations()

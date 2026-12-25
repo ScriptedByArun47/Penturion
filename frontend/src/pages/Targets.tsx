@@ -71,8 +71,6 @@ export default function Targets() {
   useEffect(() => {
     if (!projectId) return;
     let cancelled = false;
-    setLoadingTargets(true);
-    setError(null);
     listTargets(projectId)
       .then((list) => {
         if (cancelled) return;
@@ -179,6 +177,8 @@ export default function Targets() {
           <select
             value={projectId}
             onChange={(e) => {
+              setLoadingTargets(true);
+              setError(null);
               setProjectId(e.target.value);
               setSearchParams({ project: e.target.value });
             }}
