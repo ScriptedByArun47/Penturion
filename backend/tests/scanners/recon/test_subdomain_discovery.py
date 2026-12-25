@@ -102,6 +102,46 @@ def test_rejects_non_domain_target(context):
     provider.discover.assert_not_called()
 
 
+def test_merges_subfinder_and_provider_results_and_filters_scope(context):
+    provider = Mock()
+    provider.discover.return_value = ["api.example.com"]
+
+    agent = SubdomainDiscoveryAgent(
+        provider,
+        enable_external_tool=True,
+        subfinder_runner=lambda domain, timeout: [
+            "staging.example.com",
+            "api.example.com",
+            "evil.other.com",
+        ],
+    )
+    result = agent.execute(context)
+
+    assert result.success is True
+    assert result.asset_candidates == (
+        AssetCandidate("api.example.com", "subdomain"),
+        AssetCandidate("staging.example.com", "subdomain"),
+    )
+
+
+def test_subfinder_succeeds_even_if_crtsh_provider_fails(context):
+    provider = Mock()
+    provider.discover.side_effect = RuntimeError("crt.sh rate limited")
+
+    agent = SubdomainDiscoveryAgent(
+        provider,
+        enable_external_tool=True,
+        subfinder_runner=lambda domain, timeout: ["portal.example.com"],
+    )
+    result = agent.execute(context)
+
+    assert result.success is True
+    assert result.asset_candidates == (
+        AssetCandidate("portal.example.com", "subdomain"),
+    )
+
+
+
 
 from app.scanners.executor import AgentExecutionCancelled
 
@@ -163,3 +203,42 @@ def test_rejects_target_outside_authorized_scope():
 
     assert result.success is False
     provider.discover.assert_not_called()
+
+
+def test_merges_subfinder_and_provider_results_and_filters_scope(context):
+    provider = Mock()
+    provider.discover.return_value = ["api.example.com"]
+
+    agent = SubdomainDiscoveryAgent(
+        provider,
+        enable_external_tool=True,
+        subfinder_runner=lambda domain, timeout: [
+            "staging.example.com",
+            "api.example.com",
+            "evil.other.com",
+        ],
+    )
+    result = agent.execute(context)
+
+    assert result.success is True
+    assert result.asset_candidates == (
+        AssetCandidate("api.example.com", "subdomain"),
+        AssetCandidate("staging.example.com", "subdomain"),
+    )
+
+
+def test_subfinder_succeeds_even_if_crtsh_provider_fails(context):
+    provider = Mock()
+    provider.discover.side_effect = RuntimeError("crt.sh rate limited")
+
+    agent = SubdomainDiscoveryAgent(
+        provider,
+        enable_external_tool=True,
+        subfinder_runner=lambda domain, timeout: ["portal.example.com"],
+    )
+    result = agent.execute(context)
+
+    assert result.success is True
+    assert result.asset_candidates == (
+        AssetCandidate("portal.example.com", "subdomain"),
+    )

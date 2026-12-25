@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -69,6 +70,8 @@ class DirectoryDiscoveryAgent:
         timeout_seconds: float,
     ) -> list[AssetCandidate] | None:
         """Run ffuf with -ac auto-calibration if installed; return None to fall back."""
+        if os.getenv("PENTURION_DISABLE_EXTERNAL_TOOLS") == "1":
+            return None
         ffuf_bin = shutil.which("ffuf")
         if not ffuf_bin:
             return None
@@ -83,6 +86,8 @@ class DirectoryDiscoveryAgent:
             out_path = Path(tmpdir) / "results.json"
             wl_path.write_text("\n".join(words) + "\n", encoding="utf-8")
 
+            rate_limit = int(context.metadata.get("requests_per_second") or 15)
+            http_timeout = int(context.metadata.get("http_timeout_seconds") or 10)
             cmd = [
                 ffuf_bin,
                 "-u",
@@ -95,9 +100,9 @@ class DirectoryDiscoveryAgent:
                 "-t",
                 "10",
                 "-rate",
-                "15",
+                str(max(1, rate_limit)),
                 "-timeout",
-                "10",
+                str(max(1, http_timeout)),
                 "-of",
                 "json",
                 "-o",

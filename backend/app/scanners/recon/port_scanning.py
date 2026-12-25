@@ -1,11 +1,16 @@
-"""A04 Port Scanning agent."""
+"""A04 Port Scanning agent (Naabu/Nmap + expanded Python socket fallback)."""
 
 from __future__ import annotations
 
 import ipaddress
+import json
+import os
+import shutil
 import socket
+import subprocess
 import time
-from typing import Protocol
+import xml.etree.ElementTree as ET
+from typing import Callable, Protocol
 from urllib.parse import urlsplit
 
 from app.scanners.agent_context import AgentExecutionContext, AssetCandidate
@@ -21,10 +26,18 @@ from app.scanners.scope import (
 
 
 DEFAULT_WEB_PORTS: tuple[tuple[int, str], ...] = (
+    (21, "ftp"),
+    (22, "ssh"),
+    (25, "smtp"),
     (80, "http"),
     (443, "https"),
+    (3306, "mysql"),
+    (5432, "postgresql"),
+    (6379, "redis"),
+    (8000, "http-alt"),
     (8080, "http-alt"),
     (8443, "https-alt"),
+    (27017, "mongodb"),
 )
 
 
@@ -44,6 +57,165 @@ class SocketPortProber:
             return False
 
 
+def parse_naabu_jsonl(
+    lines: list[str],
+    hostname: str,
+    target_ip: str,
+) -> list[AssetCandidate]:
+    """Parse Naabu -json output lines into open_port AssetCandidates."""
+    candidates: list[AssetCandidate] = []
+    seen: set[int] = set()
+    for raw in lines:
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        port = obj.get("port")
+        if not isinstance(port, int) or port <= 0 or port in seen:
+            continue
+        seen.add(port)
+        candidates.append(
+            AssetCandidate(
+                value=f"{hostname}:{port}",
+                asset_type="open_port",
+                metadata={
+                    "host": hostname,
+                    "ip": target_ip,
+                    "port": port,
+                    "service": obj.get("protocol") or "tcp",
+                    "source": "naabu",
+                },
+            )
+        )
+    return candidates
+
+
+def parse_nmap_xml(
+    xml_text: str,
+    hostname: str,
+    target_ip: str,
+) -> list[AssetCandidate]:
+    """Parse Nmap -oX output into open_port and service AssetCandidates."""
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return []
+
+    candidates: list[AssetCandidate] = []
+    for port_el in root.findall(".//port"):
+        state_el = port_el.find("state")
+        if state_el is None or state_el.get("state") != "open":
+            continue
+        port_id = port_el.get("portid")
+        if not port_id or not port_id.isdigit():
+            continue
+        port = int(port_id)
+
+        svc_el = port_el.find("service")
+        svc_name = (svc_el.get("name") if svc_el is not None else None) or "tcp"
+        product = svc_el.get("product") if svc_el is not None else None
+        version = svc_el.get("version") if svc_el is not None else None
+
+        candidates.append(
+            AssetCandidate(
+                value=f"{hostname}:{port}",
+                asset_type="open_port",
+                metadata={
+                    "host": hostname,
+                    "ip": target_ip,
+                    "port": port,
+                    "service": svc_name,
+                    "product": product,
+                    "version": version,
+                    "source": "nmap",
+                },
+            )
+        )
+        if product:
+            banner = f"{product}/{version}" if version else product
+            candidates.append(
+                AssetCandidate(
+                    value=banner,
+                    asset_type="service",
+                    metadata={
+                        "url": f"{hostname}:{port}",
+                        "port": port,
+                        "source": "nmap",
+                    },
+                )
+            )
+    return candidates
+
+
+def _run_naabu(target_ip: str, timeout_seconds: float) -> list[str] | None:
+    if os.getenv("PENTURION_DISABLE_EXTERNAL_TOOLS") == "1":
+        return None
+    naabu_bin = shutil.which("naabu")
+    if not naabu_bin:
+        return None
+    cmd = [
+        naabu_bin,
+        "-silent",
+        "-json",
+        "-host",
+        target_ip,
+        "-top-ports",
+        "100",
+        "-rate",
+        "50",
+    ]
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=max(10.0, min(timeout_seconds, 60.0)),
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.splitlines()
+
+
+def _run_nmap(target_ip: str, timeout_seconds: float) -> str | None:
+    if os.getenv("PENTURION_DISABLE_EXTERNAL_TOOLS") == "1":
+        return None
+    nmap_bin = shutil.which("nmap")
+    if not nmap_bin:
+        return None
+    cmd = [
+        nmap_bin,
+        "-sV",
+        "-Pn",
+        "--top-ports",
+        "50",
+        "-T4",
+        "-oX",
+        "-",
+        target_ip,
+    ]
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=max(10.0, min(timeout_seconds, 60.0)),
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+    return proc.stdout
+
+
 class PortScanningAgent:
     """Identify open TCP ports on authorized, DNS-validated public hosts."""
 
@@ -53,9 +225,16 @@ class PortScanningAgent:
         self,
         prober: PortProber | None = None,
         ports: tuple[tuple[int, str], ...] = DEFAULT_WEB_PORTS,
+        enable_external_tool: bool = True,
+        naabu_runner: Callable[[str, float], list[str] | None] | None = None,
+        nmap_runner: Callable[[str, float], str | None] | None = None,
     ) -> None:
+        self._custom_prober = prober is not None
         self._prober = prober or SocketPortProber()
         self._ports = ports
+        self._enable_external_tool = enable_external_tool
+        self._naabu_runner = naabu_runner
+        self._nmap_runner = nmap_runner
 
     def _collect_hosts(self, context: AgentExecutionContext) -> list[str]:
         hosts: list[str] = []
@@ -119,6 +298,21 @@ class PortScanningAgent:
                 except (DNSResolutionError, ScopeValidationError, ValueError):
                     continue
 
+                ip_str = str(target_ip)
+
+                # Try Naabu / Nmap first when no custom prober is injected
+                if self._enable_external_tool and not self._custom_prober:
+                    remaining = max(1.0, deadline - time.monotonic())
+                    naabu_lines = (self._naabu_runner or _run_naabu)(ip_str, remaining)
+                    if naabu_lines is not None:
+                        candidates.extend(parse_naabu_jsonl(naabu_lines, hostname, ip_str))
+                        continue
+
+                    nmap_xml = (self._nmap_runner or _run_nmap)(ip_str, remaining)
+                    if nmap_xml is not None:
+                        candidates.extend(parse_nmap_xml(nmap_xml, hostname, ip_str))
+                        continue
+
                 for port, service in self._ports:
                     if context.cancel_event.is_set():
                         raise AgentExecutionCancelled("Port scanning was cancelled.")
@@ -132,14 +326,14 @@ class PortScanningAgent:
                     if not context.request_limiter.acquire(hostname, timeout=per_probe_timeout):
                         continue
                     try:
-                        if self._prober.is_open(str(target_ip), port, per_probe_timeout):
+                        if self._prober.is_open(ip_str, port, per_probe_timeout):
                             candidates.append(
                                 AssetCandidate(
                                     value=f"{hostname}:{port}",
                                     asset_type="open_port",
                                     metadata={
                                         "host": hostname,
-                                        "ip": str(target_ip),
+                                        "ip": ip_str,
                                         "port": port,
                                         "service": service,
                                     },

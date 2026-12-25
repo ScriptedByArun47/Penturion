@@ -20,6 +20,7 @@ from app.scanners.scope import ScopeValidationError, is_prohibited_ip, normalize
 
 
 DEPRECATED_TLS_VERSIONS = {"TLSv1", "TLSv1.1", "SSLv3", "SSLv2"}
+WEAK_CIPHER_TOKENS = ("RC4", "3DES", "DES-CBC", "MD5", "NULL", "EXPORT", "ANON")
 EXPIRY_WARNING_DAYS = 30
 
 
@@ -135,6 +136,34 @@ class TLSConfigurationAgent:
                             remediation="Disable TLS 1.0/1.1 and enforce TLS 1.2 or TLS 1.3.",
                         )
                     )
+
+                if info.cipher_name:
+                    upper_cipher = info.cipher_name.upper()
+                    matched_weak = [tok for tok in WEAK_CIPHER_TOKENS if tok in upper_cipher]
+                    if matched_weak:
+                        findings.append(
+                            ScanFinding(
+                                title="Weak TLS cipher suite negotiated",
+                                severity="medium",
+                                description=(
+                                    f"The server negotiated cipher suite {info.cipher_name}, "
+                                    f"which uses weak or deprecated cryptography ({', '.join(matched_weak)})."
+                                ),
+                                evidence={
+                                    "url": url,
+                                    "hostname": hostname,
+                                    "port": port,
+                                    "protocol_version": info.protocol_version,
+                                    "cipher": info.cipher_name,
+                                    "weak_indicators": matched_weak,
+                                    "confidence": "high",
+                                },
+                                remediation=(
+                                    "Disable legacy cipher suites (RC4, 3DES, DES, MD5, NULL, EXPORT) "
+                                    "and prefer AEAD suites (AES-GCM, ChaCha20-Poly1305)."
+                                ),
+                            )
+                        )
 
                 if info.not_after is not None:
                     remaining_days = (info.not_after - now).days

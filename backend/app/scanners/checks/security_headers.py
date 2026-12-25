@@ -1,7 +1,8 @@
-"""A11 Security Headers Analysis agent with scheme/redirect filtering and rich evidence."""
+"""A11 Security Headers & CORS Analysis agent."""
 
 from __future__ import annotations
 
+import re
 from typing import Callable
 from urllib.parse import urlsplit
 
@@ -13,10 +14,87 @@ from app.scanners.agent_result import AgentResult
 from app.scanners.base import ScanFinding
 from app.scanners.checks._http_helper import request_urls
 from app.scanners.executor import AgentExecutionCancelled
+from app.scanners.transport.pinned_http import create_pinned_client
+
+
+_MIN_HSTS_MAX_AGE = 15552000  # 180 days
+_HSTS_MAX_AGE_RE = re.compile(r"max-age\s*=\s*(\d+)", re.IGNORECASE)
+_UNTRUSTED_CORS_ORIGIN = "https://penturion-cors-check.invalid"
+
+
+def _parse_csp_directives(csp_value: str) -> dict[str, list[str]]:
+    directives: dict[str, list[str]] = {}
+    for raw_part in csp_value.split(";"):
+        tokens = raw_part.strip().split()
+        if not tokens:
+            continue
+        directives[tokens[0].lower()] = [t.lower() for t in tokens[1:]]
+    return directives
+
+
+def _check_weak_csp(url: str, csp_value: str, status_code: int) -> ScanFinding | None:
+    directives = _parse_csp_directives(csp_value)
+    script_sources = directives.get("script-src") or directives.get("default-src") or []
+    weak_tokens: list[str] = []
+
+    for token in ("'unsafe-inline'", "'unsafe-eval'", "*"):
+        if token in script_sources:
+            weak_tokens.append(token)
+
+    if not weak_tokens:
+        return None
+
+    return ScanFinding(
+        title="Weak Content-Security-Policy configuration",
+        severity="low",
+        description=(
+            "The Content-Security-Policy header permits permissive script execution "
+            f"({', '.join(weak_tokens)}), reducing protection against XSS."
+        ),
+        evidence={
+            "url": url,
+            "header": "content-security-policy",
+            "header_value": csp_value,
+            "weak_directives": weak_tokens,
+            "http_status": status_code,
+            "confidence": "high",
+        },
+        remediation=(
+            "Remove 'unsafe-inline', 'unsafe-eval', and wildcard '*' from script-src "
+            "and use nonces or hashes instead."
+        ),
+    )
+
+
+def _check_weak_hsts(url: str, hsts_value: str, status_code: int) -> ScanFinding | None:
+    match = _HSTS_MAX_AGE_RE.search(hsts_value)
+    max_age = int(match.group(1)) if match else None
+    if max_age is not None and max_age >= _MIN_HSTS_MAX_AGE:
+        return None
+
+    return ScanFinding(
+        title="Weak Strict-Transport-Security max-age",
+        severity="low",
+        description=(
+            "The Strict-Transport-Security header has a missing or short max-age "
+            f"({max_age if max_age is not None else 'missing'}s; recommended >= {_MIN_HSTS_MAX_AGE}s)."
+        ),
+        evidence={
+            "url": url,
+            "header": "strict-transport-security",
+            "header_value": hsts_value,
+            "max_age_seconds": max_age,
+            "http_status": status_code,
+            "confidence": "high",
+        },
+        remediation=(
+            "Configure Strict-Transport-Security with max-age=31536000; includeSubDomains."
+        ),
+    )
 
 
 class SecurityHeadersAgent:
-    """Analyze HTTP security response headers on in-scope live hosts."""
+    """Analyze HTTP security headers, weak CSP/HSTS values, and CORS misconfigurations."""
 
     agent_id = "A11"
 
@@ -25,6 +103,77 @@ class SecurityHeadersAgent:
         client_factory: Callable[[float], httpx.Client] | None = None,
     ) -> None:
         self._client_factory = client_factory
+
+    def _check_cors(
+        self,
+        origin_urls: list[tuple[str, str]],
+        context: AgentExecutionContext,
+    ) -> list[ScanFinding]:
+        if not origin_urls:
+            return []
+
+        per_request_timeout = min(10.0, float(context.timeout_seconds))
+        factory = self._client_factory or (
+            lambda timeout: create_pinned_client(timeout=timeout)
+        )
+        findings: list[ScanFinding] = []
+        client = factory(per_request_timeout)
+        try:
+            for origin, url in origin_urls:
+                if context.cancel_event.is_set():
+                    raise AgentExecutionCancelled("CORS analysis was cancelled.")
+
+                hostname = urlsplit(url).hostname or ""
+                if not context.request_limiter.acquire(hostname, timeout=per_request_timeout):
+                    continue
+                try:
+                    resp = client.get(url, headers={"Origin": _UNTRUSTED_CORS_ORIGIN})
+                except httpx.HTTPError:
+                    continue
+                finally:
+                    context.request_limiter.release(hostname)
+
+                acao = (resp.headers.get("access-control-allow-origin") or "").strip()
+                acac = (resp.headers.get("access-control-allow-credentials") or "").strip().lower()
+
+                if acao == _UNTRUSTED_CORS_ORIGIN:
+                    with_creds = acac == "true"
+                    findings.append(
+                        ScanFinding(
+                            title=(
+                                "CORS arbitrary origin reflection with credentials"
+                                if with_creds
+                                else "CORS arbitrary origin reflection"
+                            ),
+                            severity="high" if with_creds else "medium",
+                            description=(
+                                "The server reflects untrusted Origin headers in "
+                                "Access-Control-Allow-Origin"
+                                + (" alongside Access-Control-Allow-Credentials: true." if with_creds else ".")
+                            ),
+                            evidence={
+                                "url": url,
+                                "origin": origin,
+                                "test_origin": _UNTRUSTED_CORS_ORIGIN,
+                                "acao": acao,
+                                "acac": acac or "false",
+                                "http_status": resp.status_code,
+                                "confidence": "high",
+                                "cvss_vector": (
+                                    "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:N/A:N"
+                                    if with_creds
+                                    else "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:N/A:N"
+                                ),
+                            },
+                            remediation=(
+                                "Validate the Origin header against an explicit allowlist of "
+                                "trusted domains instead of reflecting arbitrary origins."
+                            ),
+                        )
+                    )
+        finally:
+            client.close()
+        return findings
 
     def execute(self, context: AgentExecutionContext) -> AgentResult:
         try:
@@ -37,15 +186,20 @@ class SecurityHeadersAgent:
 
             findings: list[ScanFinding] = []
             seen: set[tuple[str, str]] = set()
+            cors_targets: list[tuple[str, str]] = []
+            seen_origins: set[str] = set()
 
             for url, response in responses:
-                # Redirect stubs (3xx) typically omit application security headers.
                 if 300 <= response.status_code < 400:
                     continue
 
                 parsed = urlsplit(url)
                 origin = f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
                 is_https = parsed.scheme.lower() == "https"
+
+                if origin not in seen_origins:
+                    seen_origins.add(origin)
+                    cors_targets.append((origin, url))
 
                 present_headers = {
                     h: response.headers.get(h)
@@ -54,12 +208,11 @@ class SecurityHeadersAgent:
                 }
 
                 for header, (title, description) in SECURITY_HEADERS.items():
-                    # HSTS is only valid over HTTPS; flagging it on plain HTTP is a false positive.
                     if header == "strict-transport-security" and not is_https:
                         continue
 
                     if header not in response.headers:
-                        key = (origin, header)
+                        key = (origin, f"missing:{header}")
                         if key in seen:
                             continue
                         seen.add(key)
@@ -82,6 +235,22 @@ class SecurityHeadersAgent:
                                 ),
                             )
                         )
+
+                csp_val = response.headers.get("content-security-policy")
+                if csp_val and (origin, "weak:csp") not in seen:
+                    weak_csp = _check_weak_csp(url, csp_val, response.status_code)
+                    if weak_csp is not None:
+                        seen.add((origin, "weak:csp"))
+                        findings.append(weak_csp)
+
+                hsts_val = response.headers.get("strict-transport-security")
+                if is_https and hsts_val and (origin, "weak:hsts") not in seen:
+                    weak_hsts = _check_weak_hsts(url, hsts_val, response.status_code)
+                    if weak_hsts is not None:
+                        seen.add((origin, "weak:hsts"))
+                        findings.append(weak_hsts)
+
+            findings.extend(self._check_cors(cors_targets, context))
 
             return AgentResult(
                 agent_id=self.agent_id,

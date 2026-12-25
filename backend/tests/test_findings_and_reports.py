@@ -4,6 +4,7 @@ from app.core.database import get_db
 from app.models.finding import Finding
 from app.models.scan import Scan
 from app.models.user import User
+from tests.test_scan_lifecycle import create_approved_authorization
 
 
 def get_test_db(client):
@@ -123,3 +124,26 @@ def test_list_and_download_reports(auth_client, target_id):
     )
     assert dl_pdf_exec.status_code == 200
     assert dl_pdf_exec.content.startswith(b"%PDF-")
+
+
+def test_finding_triage_and_retest_queues_verification_scan(auth_client, target_id):
+    _, finding_id = _seed_scan_and_finding(auth_client, target_id)
+    create_approved_authorization(auth_client, target_id)
+
+    patch_res = auth_client.patch(
+        f"/api/v1/findings/{finding_id}",
+        json={"status": "triaged", "in_report": True},
+    )
+    assert patch_res.status_code == 200
+    assert patch_res.json()["status"] == "triaged"
+    assert patch_res.json()["in_report"] is True
+
+    retest_res = auth_client.post(f"/api/v1/findings/{finding_id}/retest")
+    assert retest_res.status_code == 200
+    body = retest_res.json()
+    assert body["finding"]["status"] == "retest"
+    assert body["retest_scan_id"] is not None
+
+    scans_res = auth_client.get("/api/v1/scans")
+    assert scans_res.status_code == 200
+    assert any(s["id"] == body["retest_scan_id"] for s in scans_res.json())

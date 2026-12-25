@@ -25,10 +25,12 @@ from app.scanners.heartbeat import ScanHeartbeatKeeper
 
 from app.models.finding import Finding
 from app.models.agent_execution import AgentExecution
+from app.models.user_settings import UserSettings
 from app.evidence.store import save_finding_evidence
 from app.findings.cvss import calculate_cvss31_base_score, default_cvss_for_severity
 from app.scanners.adapters.http_scanner import HTTPScanner
 from app.scanners.orchestrator import AgentOrchestrator
+from app.scanners.rate_limiter import TokenBucketRequestLimiter
 from app.scanners.registry import AGENT_REGISTRY
 from app.scanners.recon.crtsh_provider import CrtShSubdomainProvider
 
@@ -643,16 +645,24 @@ def transition_scan(
         raise
 
 
-class _NoopRequestLimiter:
-    def acquire(self, host: str, timeout: float | None = None) -> bool:
-        return True
-
-    def release(self, host: str) -> None:
-        pass
-    
 def create_subdomain_discovery_provider():
     """Create the production passive subdomain discovery provider."""
     return CrtShSubdomainProvider()
+
+
+def _load_scan_limits(db: Session, user_id: str) -> tuple[int, int, int]:
+    """Return (requests_per_second, http_timeout_seconds, retries) for user."""
+    try:
+        settings_row = db.get(UserSettings, user_id)
+    except Exception:
+        return 10, 30, 2
+    if settings_row is None:
+        return 10, 30, 2
+    return (
+        max(1, int(settings_row.requests_per_second or 10)),
+        max(1, int(settings_row.http_timeout_seconds or 30)),
+        max(0, int(settings_row.retries if settings_row.retries is not None else 2)),
+    )
 
 
 def process_next_scan(
@@ -689,6 +699,16 @@ def process_next_scan(
             )
 
         target = validated_scan.target
+        rps_limit, http_timeout_sec, retry_limit = _load_scan_limits(
+            db,
+            validated_scan.requested_by,
+        )
+        request_limiter = TokenBucketRequestLimiter(requests_per_second=rps_limit)
+        scan_limits_meta = {
+            "requests_per_second": rps_limit,
+            "http_timeout_seconds": http_timeout_sec,
+            "retries": retry_limit,
+        }
 
         # Capture target information before ending the read transaction.
         target_type = target.target_type
@@ -781,33 +801,64 @@ def process_next_scan(
                     target=orch_target,
                     target_type=target_type,
                     authorized_value=orch_auth_value,
-                    timeout_seconds=180,
+                    timeout_seconds=max(180, http_timeout_sec * 4),
                     cancel_event=keeper.cancel_event,
-                    request_limiter=_NoopRequestLimiter(),
+                    request_limiter=request_limiter,
+                    metadata=scan_limits_meta,
                 )
+                persisted_agent_ids: set[str] = set()
                 orch_started = datetime.now(timezone.utc)
-                orch_result = AgentOrchestrator().run(orch_context)
+
+                def _persist_batch(batch_results, batch_started, batch_completed):
+                    for agent_id, agent_res in batch_results.items():
+                        persisted_agent_ids.add(agent_id)
+                        agent_def = AGENT_REGISTRY.get(agent_id)
+                        db.add(
+                            AgentExecution(
+                                scan_id=scan_id,
+                                agent_id=agent_id,
+                                agent_name=agent_def.name if agent_def else agent_id,
+                                attempt_number=1,
+                                status="completed" if agent_res.success else "failed",
+                                started_at=batch_started,
+                                completed_at=batch_completed,
+                                duration_ms=max(
+                                    1,
+                                    int((batch_completed - batch_started).total_seconds() * 1000),
+                                ),
+                                findings_count=len(agent_res.findings),
+                                assets_discovered=len(agent_res.asset_candidates),
+                                error_message=agent_res.error,
+                            )
+                        )
+                    db.commit()
+
+                orch_result = AgentOrchestrator().run(
+                    orch_context,
+                    on_batch_complete=_persist_batch,
+                )
                 orch_completed = datetime.now(timezone.utc)
                 for agent_id, agent_res in orch_result.results.items():
-                    agent_def = AGENT_REGISTRY.get(agent_id)
-                    db.add(
-                        AgentExecution(
-                            scan_id=scan_id,
-                            agent_id=agent_id,
-                            agent_name=agent_def.name if agent_def else agent_id,
-                            attempt_number=1,
-                            status="completed" if agent_res.success else "failed",
-                            started_at=orch_started,
-                            completed_at=orch_completed,
-                            duration_ms=max(
-                                1,
-                                int((orch_completed - orch_started).total_seconds() * 1000),
-                            ),
-                            findings_count=len(agent_res.findings),
-                            assets_discovered=len(agent_res.asset_candidates),
-                            error_message=agent_res.error,
+                    if agent_id not in persisted_agent_ids:
+                        agent_def = AGENT_REGISTRY.get(agent_id)
+                        db.add(
+                            AgentExecution(
+                                scan_id=scan_id,
+                                agent_id=agent_id,
+                                agent_name=agent_def.name if agent_def else agent_id,
+                                attempt_number=1,
+                                status="completed" if agent_res.success else "failed",
+                                started_at=orch_started,
+                                completed_at=orch_completed,
+                                duration_ms=max(
+                                    1,
+                                    int((orch_completed - orch_started).total_seconds() * 1000),
+                                ),
+                                findings_count=len(agent_res.findings),
+                                assets_discovered=len(agent_res.asset_candidates),
+                                error_message=agent_res.error,
+                            )
                         )
-                    )
                     for item in agent_res.findings:
                         agent_findings.append((agent_id, item))
                 result = ScannerResult(
@@ -822,9 +873,10 @@ def process_next_scan(
                     target=root_domain,
                     target_type="domain",
                     authorized_value=root_domain,
-                    timeout_seconds=120,
+                    timeout_seconds=max(120, http_timeout_sec * 2),
                     cancel_event=keeper.cancel_event,
-                    request_limiter=_NoopRequestLimiter(),
+                    request_limiter=request_limiter,
+                    metadata=scan_limits_meta,
                 )
 
                 # A01: Passive subdomain discovery.
@@ -885,10 +937,11 @@ def process_next_scan(
                         target=root_domain,
                         target_type="domain",
                         authorized_value=root_domain,
-                        timeout_seconds=60,
+                        timeout_seconds=max(60, http_timeout_sec),
                         cancel_event=keeper.cancel_event,
-                        request_limiter=_NoopRequestLimiter(),
+                        request_limiter=request_limiter,
                         discovered_assets=agent_assets,
+                        metadata=scan_limits_meta,
                     )
 
                     # A02: DNS record enumeration.
@@ -927,7 +980,8 @@ def process_next_scan(
                         if root_domain_approved:
                             # Root is explicitly approved for active testing.
                             result = HTTPScanner(
-                                cancel_event=keeper.cancel_event
+                                timeout=float(http_timeout_sec),
+                                cancel_event=keeper.cancel_event,
                             ).execute(scan_url)
                         else:
                             # Narrow scope: never actively scan the root.
@@ -941,7 +995,8 @@ def process_next_scan(
             else:
                 # Preserve existing URL-target scanning.
                 result = HTTPScanner(
-                    cancel_event=keeper.cancel_event
+                    timeout=float(http_timeout_sec),
+                    cancel_event=keeper.cancel_event,
                 ).execute(scan_url)
 
         except Exception as exc:

@@ -140,34 +140,11 @@ class HTTPScanner:
                     )
 
             findings = []
+            is_https = urlsplit(validated_target).scheme.lower() == "https"
 
             for header, (title, description) in SECURITY_HEADERS.items():
-                if header not in response.headers:
-                    findings.append(
-                        ScanFinding(
-                            title=title,
-                            severity="low",
-                            description=description,
-                            evidence={
-                                "missing_header": header,
-                                "http_status": response.status_code,
-                            },
-                            remediation=(
-                                f"Review whether the {header} header "
-                                "should be configured for this application."
-                            ),
-                        )
-                    )
-
-            return ScannerResult(
-                scanner_name="http",
-                target=validated_target,
-                success=True,
-                findings=tuple(findings),
-            )
-            findings = []
-
-            for header, (title, description) in SECURITY_HEADERS.items():
+                if header == "strict-transport-security" and not is_https:
+                    continue
                 if header not in response.headers:
                     findings.append(
                         ScanFinding(

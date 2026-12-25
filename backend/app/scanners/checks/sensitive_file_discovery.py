@@ -146,7 +146,7 @@ SENSITIVE_PATHS: tuple[SensitivePathSpec, ...] = (
         severity="medium",
         title="Exposed backup archive (/backup.zip)",
         validator_name="zip",
-        cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:M/I:N/A:N",
+        cvss_vector="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
     ),
     SensitivePathSpec(
         path="/phpinfo.php",

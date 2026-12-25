@@ -53,3 +53,11 @@ class FindingAnalysisResponse(BaseModel):
     risk_summary: str
     remediation_steps: list[str]
     verification_guidance: str
+
+
+class FindingRetestResponse(BaseModel):
+    """Response returned when scheduling a verification retest for a finding."""
+
+    finding: FindingResponse
+    retest_scan_id: str | None = None
+    message: str

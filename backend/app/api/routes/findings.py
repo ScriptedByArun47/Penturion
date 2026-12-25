@@ -8,14 +8,17 @@ from app.api.dependencies import get_current_user
 from app.core.database import get_db
 from app.evidence.store import load_finding_evidence
 from app.findings.analyzer import analyze_finding
+from app.models.authorization import AuthorizationRequest
 from app.models.finding import Finding
 from app.models.scan import Scan
 from app.models.user import User
 from app.schemas.finding import (
     FindingAnalysisResponse,
     FindingResponse,
+    FindingRetestResponse,
     FindingUpdate,
 )
+from app.services.scan_service import ScanAuthorizationError, create_scan
 
 
 router = APIRouter(
@@ -177,3 +180,68 @@ def update_finding_triage(
     db.commit()
     db.refresh(finding)
     return finding
+
+
+@router.post("/{finding_id}/retest", response_model=FindingRetestResponse)
+def retest_finding_endpoint(
+    finding_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Mark a finding for retest and queue a verification scan if authorized."""
+    row = db.execute(
+        select(Finding, Scan)
+        .join(Scan, Finding.scan_id == Scan.id)
+        .where(
+            Finding.id == finding_id,
+            Scan.requested_by == current_user.id,
+        )
+    ).first()
+
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Finding not found",
+        )
+
+    finding, orig_scan = row
+    finding.status = "retest"
+    db.commit()
+    db.refresh(finding)
+
+    auth_req = db.scalars(
+        select(AuthorizationRequest)
+        .where(
+            AuthorizationRequest.target_id == orig_scan.target_id,
+            AuthorizationRequest.status == "approved",
+        )
+        .order_by(AuthorizationRequest.reviewed_at.desc())
+    ).first()
+
+    if auth_req is None:
+        return FindingRetestResponse(
+            finding=finding,
+            retest_scan_id=None,
+            message="Finding marked for retest. No active approved authorization found to queue a scan.",
+        )
+
+    try:
+        retest_scan = create_scan(
+            db=db,
+            target_id=orig_scan.target_id,
+            owner_id=current_user.id,
+            authorization_request_id=auth_req.id,
+            scan_type=orig_scan.scan_type if orig_scan.scan_type in ("web", "full") else "full",
+        )
+    except ScanAuthorizationError as exc:
+        return FindingRetestResponse(
+            finding=finding,
+            retest_scan_id=None,
+            message=f"Finding marked for retest, but scan could not be queued: {exc}",
+        )
+
+    return FindingRetestResponse(
+        finding=finding,
+        retest_scan_id=retest_scan.id,
+        message=f"Verification scan {retest_scan.id[:8]} queued for retest.",
+    )

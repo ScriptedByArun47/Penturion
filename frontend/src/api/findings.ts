@@ -1,5 +1,5 @@
 import { apiRequest } from "./client";
-import type { Finding, FindingAnalysis, FindingUpdate } from "../types";
+import type { Finding, FindingAnalysis, FindingRetestResult, FindingUpdate } from "../types";
 
 export const USE_MOCK = import.meta.env.VITE_USE_MOCK === "true";
 
@@ -75,6 +75,26 @@ export async function analyzeFinding(
     };
   }
   return apiRequest<FindingAnalysis>(`/findings/${findingId}/analyze`, {
+    method: "POST",
+  });
+}
+
+export async function retestFinding(
+  findingId: string,
+): Promise<FindingRetestResult> {
+  if (USE_MOCK) {
+    const idx = mockFindings.findIndex((f) => f.id === findingId);
+    const updated =
+      idx !== -1
+        ? (mockFindings[idx] = { ...mockFindings[idx], status: "retest" })
+        : { ...mockFindings[0], id: findingId, status: "retest" };
+    return {
+      finding: updated,
+      retest_scan_id: "scan-retest-mock",
+      message: "Verification scan queued for retest.",
+    };
+  }
+  return apiRequest<FindingRetestResult>(`/findings/${findingId}/retest`, {
     method: "POST",
   });
 }

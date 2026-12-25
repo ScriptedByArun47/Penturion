@@ -1,0 +1,128 @@
+"""Unit tests for Weak CSP/HSTS, CORS reflection, inline scripts, and .js.map source maps."""
+
+import json
+from datetime import datetime, timezone
+from threading import Event
+
+import httpx
+
+from app.scanners.agent_context import AgentExecutionContext, DiscoveredAsset
+from app.scanners.checks.secret_analysis import SecretAnalysisAgent
+from app.scanners.checks.security_headers import SecurityHeadersAgent
+from app.scanners.recon.javascript_discovery import JavaScriptDiscoveryAgent
+
+
+class FakeLimiter:
+    def acquire(self, host, timeout=None):
+        return True
+
+    def release(self, host):
+        pass
+
+
+def make_context(url: str = "https://app.example.com/", extra_assets=()):
+    assets = (
+        DiscoveredAsset(
+            value=url,
+            asset_type="live_host",
+            source_agent="A03",
+            discovered_at=datetime.now(timezone.utc),
+            scope_status="in_scope",
+        ),
+        *extra_assets,
+    )
+    return AgentExecutionContext(
+        scan_id="scan-owasp-test",
+        target="example.com",
+        target_type="domain",
+        authorized_value="example.com",
+        timeout_seconds=30,
+        cancel_event=Event(),
+        request_limiter=FakeLimiter(),
+        discovered_assets=assets,
+    )
+
+
+def client_factory_for(handler):
+    transport = httpx.MockTransport(handler)
+    return lambda timeout: httpx.Client(transport=transport, timeout=timeout)
+
+
+def test_a11_detects_weak_csp_weak_hsts_and_cors_reflection():
+    def handler(req: httpx.Request) -> httpx.Response:
+        origin = req.headers.get("Origin")
+        headers = {
+            "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline' *",
+            "X-Content-Type-Options": "nosniff",
+            "Strict-Transport-Security": "max-age=60",
+        }
+        if origin:
+            headers["Access-Control-Allow-Origin"] = origin
+            headers["Access-Control-Allow-Credentials"] = "true"
+        return httpx.Response(200, headers=headers, text="ok")
+
+    result = SecurityHeadersAgent(
+        client_factory=client_factory_for(handler)
+    ).execute(make_context())
+
+    assert result.success is True
+    titles = {f.title: f for f in result.findings}
+    assert "Weak Content-Security-Policy configuration" in titles
+    assert "Weak Strict-Transport-Security max-age" in titles
+    assert "CORS arbitrary origin reflection with credentials" in titles
+    assert titles["CORS arbitrary origin reflection with credentials"].severity == "high"
+
+
+def test_a09_extracts_inline_scripts_and_source_maps_into_a10():
+    inline_secret = "ghp_" + "AbCdEfGhIjKlMnOpQrStUvWxYz1234567890"
+    stripe_secret = "sk_" + "live_51AbCdEfGhIjKlMnOpQrStUvWxYz1234"
+    map_payload = json.dumps(
+        {
+            "version": 3,
+            "sources": ["src/config.ts"],
+            "sourcesContent": [f'const stripe = "{stripe_secret}";'],
+        }
+    )
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/static/app.js":
+            return httpx.Response(
+                200,
+                headers={"content-type": "application/javascript"},
+                text="console.log(1);\n//# sourceMappingURL=app.js.map",
+            )
+        if req.url.path == "/static/app.js.map":
+            return httpx.Response(
+                200,
+                headers={"content-type": "application/json"},
+                text=map_payload,
+            )
+        html = (
+            '<html><script src="/static/app.js"></script>'
+            f'<script>const tok = "{inline_secret}";</script></html>'
+        )
+        return httpx.Response(200, headers={"content-type": "text/html"}, text=html)
+
+    a09_res = JavaScriptDiscoveryAgent(
+        client_factory=client_factory_for(handler)
+    ).execute(make_context())
+
+    assert a09_res.success is True
+    assert any(f.title == "JavaScript source map exposed" for f in a09_res.findings)
+
+    discovered = tuple(
+        DiscoveredAsset(
+            value=c.value,
+            asset_type=c.asset_type,
+            source_agent="A09",
+            discovered_at=datetime.now(timezone.utc),
+            scope_status="in_scope",
+            metadata=dict(c.metadata),
+        )
+        for c in a09_res.asset_candidates
+    )
+    a10_res = SecretAnalysisAgent().execute(make_context(extra_assets=discovered))
+    assert a10_res.success is True
+    titles = {f.title for f in a10_res.findings}
+    assert "GitHub Personal Access Token exposed in JavaScript asset" in titles
+    assert "Stripe Live Secret Key exposed in JavaScript asset" in titles

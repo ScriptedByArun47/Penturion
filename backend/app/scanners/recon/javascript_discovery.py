@@ -1,7 +1,8 @@
-"""A09 JavaScript Discovery agent with JS content fetching and endpoint extraction."""
+"""A09 JavaScript Discovery agent with JS fetching, inline scripts, source maps & endpoints."""
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from typing import Callable
@@ -11,6 +12,7 @@ import httpx
 
 from app.scanners.agent_context import AgentExecutionContext, AssetCandidate
 from app.scanners.agent_result import AgentResult
+from app.scanners.base import ScanFinding
 from app.scanners.checks._http_helper import request_urls
 from app.scanners.executor import AgentExecutionCancelled
 from app.scanners.scope import ScopeValidationError, validate_target_in_scope
@@ -20,6 +22,15 @@ from app.scanners.transport.pinned_http import create_pinned_client
 SCRIPT_SRC_RE = re.compile(
     r'<script[^>]+src=["\']([^"\']+)["\']',
     re.IGNORECASE,
+)
+
+INLINE_SCRIPT_RE = re.compile(
+    r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>",
+    re.IGNORECASE | re.DOTALL,
+)
+
+SOURCE_MAP_RE = re.compile(
+    r"//#\s*sourceMappingURL=([^\s]+)",
 )
 
 # LinkFinder-style endpoint extractor for relative API/application paths inside JS.
@@ -48,7 +59,7 @@ def _extract_js_endpoints(js_text: str) -> list[str]:
 
 
 class JavaScriptDiscoveryAgent:
-    """Discover, fetch, and extract endpoints from in-scope JavaScript assets."""
+    """Discover, fetch, and extract endpoints, inline scripts & source maps."""
 
     agent_id = "A09"
 
@@ -72,7 +83,32 @@ class JavaScriptDiscoveryAgent:
             )
 
             seen_js: set[str] = set()
+            seen_endpoints: set[str] = set()
             js_targets: list[tuple[str, str]] = []
+            candidates: list[AssetCandidate] = []
+            findings: list[ScanFinding] = []
+
+            def add_endpoints(paths: list[str], source_url: str) -> None:
+                for path in paths:
+                    endpoint_url = urljoin(source_url, path)
+                    if endpoint_url in seen_endpoints:
+                        continue
+                    try:
+                        validate_target_in_scope(
+                            endpoint_url,
+                            context.authorized_value,
+                            context.target_type,
+                        )
+                    except ScopeValidationError:
+                        continue
+                    seen_endpoints.add(endpoint_url)
+                    candidates.append(
+                        AssetCandidate(
+                            value=endpoint_url,
+                            asset_type="endpoint",
+                            metadata={"source_js": source_url, "path": path},
+                        )
+                    )
 
             for base_url, response in responses:
                 body = response.text or ""
@@ -92,16 +128,41 @@ class JavaScriptDiscoveryAgent:
                     js_targets.append((resolved, base_url))
                     if len(js_targets) >= self._max_js_assets:
                         break
+
+                # Extract non-empty inline <script> blocks for A10 secret scanning
+                inline_idx = 0
+                for match in INLINE_SCRIPT_RE.finditer(body):
+                    script_body = match.group(1).strip()
+                    if not script_body:
+                        continue
+                    inline_idx += 1
+                    inline_id = f"{base_url}#inline-script-{inline_idx}"
+                    extracted = _extract_js_endpoints(script_body)
+                    meta: dict[str, object] = {
+                        "discovered_from": base_url,
+                        "inline": True,
+                        "content": script_body[: self._max_js_bytes],
+                    }
+                    if extracted:
+                        meta["endpoints_extracted"] = extracted
+                    candidates.append(
+                        AssetCandidate(
+                            value=inline_id,
+                            asset_type="javascript_asset",
+                            metadata=meta,
+                        )
+                    )
+                    add_endpoints(extracted, base_url)
+
                 if len(js_targets) >= self._max_js_assets:
                     break
 
-            candidates: list[AssetCandidate] = []
-            seen_endpoints: set[str] = set()
             deadline = time.monotonic() + context.timeout_seconds
             per_request_timeout = min(10.0, float(context.timeout_seconds))
             factory = self._client_factory or (
                 lambda timeout: create_pinned_client(timeout=timeout)
             )
+            seen_maps: set[str] = set()
 
             if js_targets:
                 client = factory(per_request_timeout)
@@ -113,8 +174,9 @@ class JavaScriptDiscoveryAgent:
                             break
 
                         hostname = urlsplit(js_url).hostname or ""
-                        meta: dict[str, object] = {"discovered_from": discovered_from}
+                        meta = {"discovered_from": discovered_from}
                         extracted_paths: list[str] = []
+                        js_text = ""
 
                         if context.request_limiter.acquire(hostname, timeout=per_request_timeout):
                             try:
@@ -125,6 +187,7 @@ class JavaScriptDiscoveryAgent:
                                     text = raw.decode("utf-8", errors="replace")
                                     stripped = text.lstrip()
                                     if "text/html" not in ctype and not stripped.startswith("<"):
+                                        js_text = text
                                         meta["http_status"] = js_resp.status_code
                                         meta["content_length"] = len(js_resp.content)
                                         meta["content"] = text
@@ -143,33 +206,94 @@ class JavaScriptDiscoveryAgent:
                                 metadata=meta,
                             )
                         )
+                        add_endpoints(extracted_paths, js_url)
 
-                        for path in extracted_paths:
-                            endpoint_url = urljoin(js_url, path)
-                            if endpoint_url in seen_endpoints:
-                                continue
-                            try:
-                                validate_target_in_scope(
-                                    endpoint_url,
-                                    context.authorized_value,
-                                    context.target_type,
-                                )
-                            except ScopeValidationError:
-                                continue
-                            seen_endpoints.add(endpoint_url)
-                            candidates.append(
-                                AssetCandidate(
-                                    value=endpoint_url,
-                                    asset_type="endpoint",
-                                    metadata={"source_js": js_url, "path": path},
-                                )
+                        # Check for exposed .js.map source map when JS body was fetched
+                        if js_text:
+                            map_match = SOURCE_MAP_RE.search(js_text)
+                            map_candidate_url = (
+                                urljoin(js_url, map_match.group(1).strip())
+                                if map_match
+                                else f"{js_url.split('?', 1)[0]}.map"
                             )
+                            if (
+                                map_candidate_url not in seen_maps
+                                and not map_candidate_url.startswith("data:")
+                            ):
+                                try:
+                                    validate_target_in_scope(
+                                        map_candidate_url,
+                                        context.authorized_value,
+                                        context.target_type,
+                                    )
+                                except ScopeValidationError:
+                                    continue
+
+                                map_host = urlsplit(map_candidate_url).hostname or ""
+                                if context.request_limiter.acquire(map_host, timeout=per_request_timeout):
+                                    try:
+                                        map_resp = client.get(map_candidate_url)
+                                        if map_resp.status_code == 200 and map_resp.content:
+                                            map_ctype = map_resp.headers.get("content-type", "").lower()
+                                            if "text/html" not in map_ctype:
+                                                parsed_map = json.loads(
+                                                    map_resp.content[: self._max_js_bytes].decode(
+                                                        "utf-8", errors="replace"
+                                                    )
+                                                )
+                                                if (
+                                                    isinstance(parsed_map, dict)
+                                                    and parsed_map.get("version") == 3
+                                                    and isinstance(parsed_map.get("sources"), list)
+                                                ):
+                                                    seen_maps.add(map_candidate_url)
+                                                    sources_content = parsed_map.get("sourcesContent") or []
+                                                    combined_src = "\n".join(
+                                                        s for s in sources_content if isinstance(s, str)
+                                                    )
+                                                    candidates.append(
+                                                        AssetCandidate(
+                                                            value=map_candidate_url,
+                                                            asset_type="source_map",
+                                                            metadata={
+                                                                "source_js": js_url,
+                                                                "sources_count": len(parsed_map["sources"]),
+                                                                "content": combined_src[: self._max_js_bytes],
+                                                            },
+                                                        )
+                                                    )
+                                                    findings.append(
+                                                        ScanFinding(
+                                                            title="JavaScript source map exposed",
+                                                            severity="low",
+                                                            description=(
+                                                                "A production JavaScript source map (.js.map) is "
+                                                                "publicly accessible, exposing original source structure."
+                                                            ),
+                                                            evidence={
+                                                                "url": map_candidate_url,
+                                                                "source_js": js_url,
+                                                                "sources_count": len(parsed_map["sources"]),
+                                                                "http_status": map_resp.status_code,
+                                                                "confidence": "high",
+                                                            },
+                                                            remediation=(
+                                                                "Disable public serving of .map files in production "
+                                                                "or restrict access to internal error-tracking systems."
+                                                            ),
+                                                        )
+                                                    )
+                                    except (httpx.HTTPError, ValueError):
+                                        pass
+                                    finally:
+                                        context.request_limiter.release(map_host)
                 finally:
                     client.close()
 
             return AgentResult(
                 agent_id=self.agent_id,
                 success=True,
+                findings=tuple(findings),
                 asset_candidates=tuple(candidates),
             )
         except AgentExecutionCancelled:

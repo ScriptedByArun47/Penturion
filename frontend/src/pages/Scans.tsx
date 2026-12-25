@@ -40,7 +40,7 @@ const AGENT_GRAPH: AgentNodeDef[] = [
   { id: "A05", shortName: "Crawl", fullName: "Web Crawling", x: 245, y: 98, parents: ["A03"], edgeLabel: "hosts", scannerKeys: ["a05", "crawl"] },
   { id: "A06", shortName: "Tech", fullName: "Tech Fingerprinting", x: 245, y: 172, parents: ["A03"], edgeLabel: "hosts", scannerKeys: ["a06", "tech"] },
   { id: "A07", shortName: "Directories", fullName: "Directory Discovery", x: 245, y: 246, parents: ["A03"], edgeLabel: "hosts", scannerKeys: ["a07", "dir"] },
-  { id: "A11", shortName: "Headers", fullName: "Security Headers", x: 245, y: 320, parents: ["A03"], edgeLabel: "hosts", scannerKeys: ["a11", "header"] },
+  { id: "A11", shortName: "Headers", fullName: "Security Headers", x: 245, y: 320, parents: ["A03"], edgeLabel: "hosts", scannerKeys: ["a11", "header", "http"] },
   { id: "A12", shortName: "TLS", fullName: "TLS Configuration", x: 245, y: 394, parents: ["A03"], edgeLabel: "hosts", scannerKeys: ["a12", "tls", "ssl"] },
   { id: "A16", shortName: "Methods", fullName: "HTTP Methods", x: 245, y: 468, parents: ["A03"], edgeLabel: "hosts", scannerKeys: ["a16", "method"] },
 
@@ -123,6 +123,9 @@ export default function Scans() {
   const [selectedAgentId, setSelectedAgentId] = useState<string>("A08");
   const [replayPct, setReplayPct] = useState(100);
   const [replaying, setReplaying] = useState(false);
+  const [zoomLevel, setZoomLevel] = useState(1);
+  const [focusCenter, setFocusCenter] = useState<{ x: number; y: number } | null>(null);
+  const [nowTick, setNowTick] = useState(() => Date.now());
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -197,7 +200,7 @@ export default function Scans() {
 
   useEffect(() => {
     if (!hasActiveScan) return;
-    const timer = window.setInterval(() => {
+    const pollTimer = window.setInterval(() => {
       void listScans().then(setScans).catch(() => {});
       if (selectedScanId) {
         void Promise.all([
@@ -212,8 +215,12 @@ export default function Scans() {
           })
           .catch(() => {});
       }
-    }, 5000);
-    return () => window.clearInterval(timer);
+    }, 2000);
+    const clockTimer = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => {
+      window.clearInterval(pollTimer);
+      window.clearInterval(clockTimer);
+    };
   }, [hasActiveScan, selectedScanId]);
 
   useEffect(() => {
@@ -279,6 +286,81 @@ export default function Scans() {
 
   const activePath = useMemo(() => traceAncestors(selectedAgentId), [selectedAgentId]);
 
+  const isSelectedScanLive =
+    selectedScan?.status === "running" || selectedScan?.status === "queued";
+
+  const agentStatusMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const node of AGENT_GRAPH) {
+      const ex = execByAgent.get(node.id);
+      if (ex) {
+        map.set(node.id, ex.status);
+        continue;
+      }
+      if (!isSelectedScanLive) {
+        map.set(node.id, "pending");
+        continue;
+      }
+      if (selectedScan?.status === "queued") {
+        map.set(node.id, node.id === "A01" ? "running" : "pending");
+        continue;
+      }
+      // Infer live active frontier for running scans before final DB flush
+      const parentsDone =
+        node.parents.length === 0 ||
+        node.parents.every((pid) => execByAgent.get(pid)?.status === "completed");
+      map.set(node.id, parentsDone ? "running" : "pending");
+    }
+    return map;
+  }, [execByAgent, isSelectedScanLive, selectedScan?.status]);
+
+  const handleSelectAgent = (nodeId: string) => {
+    const node = AGENT_GRAPH.find((n) => n.id === nodeId);
+    if (!node) return;
+    if (selectedAgentId === nodeId && zoomLevel > 1.05) {
+      // Clicking the already-focused agent zooms back out to full view
+      setZoomLevel(1);
+      setFocusCenter(null);
+      return;
+    }
+    setSelectedAgentId(nodeId);
+    setZoomLevel((z) => Math.max(z, 1.38));
+    setFocusCenter({ x: node.x + NODE_W / 2, y: node.y + NODE_H / 2 });
+  };
+
+  const handleZoomIn = () => {
+    const node = AGENT_GRAPH.find((n) => n.id === selectedAgentId);
+    setZoomLevel((z) => Math.min(2.2, Number((z + 0.25).toFixed(2))));
+    if (!focusCenter && node) {
+      setFocusCenter({ x: node.x + NODE_W / 2, y: node.y + NODE_H / 2 });
+    }
+  };
+
+  const handleZoomOut = () => {
+    setZoomLevel((z) => {
+      const next = Math.max(0.75, Number((z - 0.25).toFixed(2)));
+      if (next <= 1) setFocusCenter(null);
+      return next;
+    });
+  };
+
+  const handleZoomReset = () => {
+    setZoomLevel(1);
+    setFocusCenter(null);
+  };
+
+  const svgViewBox = useMemo(() => {
+    const baseW = 830;
+    const baseH = 530;
+    const w = baseW / zoomLevel;
+    const h = baseH / zoomLevel;
+    const cx = focusCenter ? focusCenter.x : baseW / 2;
+    const cy = focusCenter ? focusCenter.y : baseH / 2;
+    const x = Math.max(0, Math.min(baseW - w, cx - w / 2));
+    const y = Math.max(0, Math.min(baseH - h, cy - h / 2));
+    return `${x.toFixed(1)} ${y.toFixed(1)} ${w.toFixed(1)} ${h.toFixed(1)}`;
+  }, [zoomLevel, focusCenter]);
+
   const onStartScan = async (e: FormEvent) => {
     e.preventDefault();
     if (!selectedRequestId) return;
@@ -330,9 +412,15 @@ export default function Scans() {
         ),
       );
     }
+    if (isSelectedScanLive && selectedScan?.started_at) {
+      return Math.max(
+        0,
+        Math.round((nowTick - new Date(selectedScan.started_at).getTime()) / 1000),
+      );
+    }
     const sumMs = scanExecutions.reduce((acc, e) => acc + (e.duration_ms ?? 0), 0);
     return Math.round(sumMs / 1000);
-  }, [selectedScan, scanExecutions]);
+  }, [selectedScan, scanExecutions, isSelectedScanLive, nowTick]);
 
   const selectedNode = AGENT_GRAPH.find((n) => n.id === selectedAgentId) ?? AGENT_GRAPH[0];
   const selectedNodeExec = execByAgent.get(selectedNode.id);
@@ -362,7 +450,14 @@ export default function Scans() {
     <>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Execution explorer</h1>
+          <div className="toolbar" style={{ gap: 10 }}>
+            <h1 className="page-title">Execution explorer</h1>
+            {isSelectedScanLive && (
+              <span className="pill" style={{ gap: 6, color: "#38bdf8", borderColor: "rgba(56,189,248,0.4)" }}>
+                <span className="live-dot" /> Live
+              </span>
+            )}
+          </div>
           <p className="page-subtitle">
             {selectedScan
               ? `Scan ${selectedScan.id.slice(0, 8)} · ${
@@ -493,6 +588,39 @@ export default function Scans() {
               </button>
             </div>
             <div className="toolbar" style={{ flex: 1, justifyContent: "flex-end" }}>
+              {viewMode === "network" && (
+                <div className="toolbar" style={{ gap: 4, marginRight: 8 }}>
+                  <button
+                    type="button"
+                    className="btn-ghost btn-sm"
+                    onClick={handleZoomOut}
+                    title="Zoom out"
+                    aria-label="Zoom out"
+                  >
+                    &minus;
+                  </button>
+                  <span className="mono muted" style={{ minWidth: 42, textAlign: "center" }}>
+                    {Math.round(zoomLevel * 100)}%
+                  </span>
+                  <button
+                    type="button"
+                    className="btn-ghost btn-sm"
+                    onClick={handleZoomIn}
+                    title="Zoom in"
+                    aria-label="Zoom in"
+                  >
+                    +
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost btn-sm"
+                    onClick={handleZoomReset}
+                    title="Reset zoom"
+                  >
+                    Fit
+                  </button>
+                </div>
+              )}
               <button
                 type="button"
                 className="btn-ghost btn-sm"
@@ -513,15 +641,63 @@ export default function Scans() {
                   setReplayPct(Number(e.target.value));
                 }}
                 aria-label="Replay scan progress"
-                style={{ width: 170, accentColor: "var(--brand-color)" }}
+                style={{ width: 150, accentColor: "var(--brand-color)" }}
               />
             </div>
           </div>
 
+          {isSelectedScanLive && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 10,
+                marginBottom: 10,
+                padding: "8px 12px",
+                borderRadius: 6,
+                background: "var(--panel-subtle)",
+                border: "1px solid var(--line)",
+                fontSize: "0.82rem",
+              }}
+            >
+              <span className="live-dot" />
+              <span>
+                <strong>{selectedScan?.status === "queued" ? "Queued" : "Scanning"}</strong> &middot;{" "}
+                {doneAgents} of 16 agents finished &middot; Elapsed {formatClock(totalDurationSec)}
+              </span>
+              <div
+                style={{
+                  flex: 1,
+                  height: 6,
+                  borderRadius: 9999,
+                  background: "var(--line)",
+                  overflow: "hidden",
+                }}
+              >
+                <div
+                  className="gantt-bar-running"
+                  style={{
+                    height: "100%",
+                    width: `${Math.max(8, Math.round((doneAgents / 16) * 100))}%`,
+                    transition: "width 0.4s ease",
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
           {viewMode === "network" ? (
             <>
               <div className="network-canvas" style={{ padding: "8px 8px 12px" }}>
-                <svg viewBox="0 0 830 530" style={{ width: "100%", height: "auto", display: "block" }}>
+                <svg
+                  viewBox={svgViewBox}
+                  style={{
+                    width: "100%",
+                    height: "auto",
+                    display: "block",
+                    transition: "all 0.28s ease-out",
+                  }}
+                >
                   {/* Edges */}
                   {AGENT_GRAPH.flatMap((node) =>
                     node.parents.map((pid) => {
@@ -561,7 +737,7 @@ export default function Scans() {
                       return (
                         <g
                           key={`${pid}-${node.id}`}
-                          onClick={() => setSelectedAgentId(node.id)}
+                          onClick={() => handleSelectAgent(node.id)}
                           style={{ cursor: "pointer", opacity: dimmed ? 0.25 : 1 }}
                         >
                           <path
@@ -608,33 +784,55 @@ export default function Scans() {
                   {/* Rectangular Agent Nodes */}
                   {AGENT_GRAPH.map((node, idx) => {
                     const risk = agentRiskMap.get(node.id) ?? { count: 0, topSev: "none" };
+                    const liveStatus = agentStatusMap.get(node.id) ?? "pending";
                     const isSelected = selectedAgentId === node.id;
                     const visibleByReplay = replayPct >= ((idx + 1) / AGENT_GRAPH.length) * 100;
                     const dimmed =
                       !visibleByReplay ||
                       (highlightImportant && risk.topSev !== "critical" && risk.topSev !== "high");
-                    const accentColor = SEV_COLOR[risk.topSev] ?? "#22c55e";
+                    const accentColor =
+                      liveStatus === "running"
+                        ? "#38bdf8"
+                        : liveStatus === "failed"
+                          ? "#f87171"
+                          : SEV_COLOR[risk.topSev] ?? "#22c55e";
                     const findingLabel =
-                      risk.count === 0
-                        ? "No findings"
-                        : risk.count === 1
-                          ? "1 finding"
-                          : `${risk.count} findings`;
+                      liveStatus === "running"
+                        ? "Scanning..."
+                        : liveStatus === "failed"
+                          ? "Failed"
+                          : liveStatus === "pending" && isSelectedScanLive
+                            ? "Waiting..."
+                            : risk.count === 0
+                              ? "No findings"
+                              : risk.count === 1
+                                ? "1 finding"
+                                : `${risk.count} findings`;
 
                     return (
                       <g
                         key={node.id}
                         transform={`translate(${node.x}, ${node.y})`}
-                        onClick={() => setSelectedAgentId(node.id)}
-                        style={{ cursor: "pointer", opacity: dimmed ? 0.25 : 1 }}
+                        onClick={() => handleSelectAgent(node.id)}
+                        className={liveStatus === "running" ? "agent-running-pulse" : undefined}
+                        style={{
+                          cursor: "pointer",
+                          opacity: dimmed ? 0.25 : liveStatus === "pending" && isSelectedScanLive ? 0.6 : 1,
+                        }}
                       >
                         <rect
                           width={NODE_W}
                           height={NODE_H}
                           rx={6}
                           fill="var(--panel)"
-                          stroke={isSelected ? "#f59e0b" : "var(--line)"}
-                          strokeWidth={isSelected ? 2 : 1}
+                          stroke={
+                            isSelected
+                              ? "#f59e0b"
+                              : liveStatus === "running"
+                                ? "#38bdf8"
+                                : "var(--line)"
+                          }
+                          strokeWidth={isSelected || liveStatus === "running" ? 2 : 1}
                         />
                         <rect
                           x={0}
@@ -718,33 +916,43 @@ export default function Scans() {
             <div className="gantt-rows">
               {AGENT_GRAPH.map((node, idx) => {
                 const ex = execByAgent.get(node.id);
-                const status = ex?.status ?? "pending";
+                const status = agentStatusMap.get(node.id) ?? "pending";
                 const leftPct = (idx * 5) % 65;
-                const widthPct = status === "pending" ? 0 : 18;
+                const widthPct = status === "pending" ? 0 : status === "running" ? 28 : 18;
                 const visible = Math.min(widthPct, Math.max(0, replayPct - leftPct));
                 return (
                   <div
                     key={node.id}
                     className={`gantt-row${selectedAgentId === node.id ? " gantt-row-selected" : ""}`}
-                    onClick={() => setSelectedAgentId(node.id)}
+                    onClick={() => handleSelectAgent(node.id)}
                   >
-                    <span style={{ fontSize: "0.8rem" }}>
+                    <span style={{ fontSize: "0.8rem", display: "flex", alignItems: "center", gap: 6 }}>
+                      {status === "running" && <span className="live-dot" />}
                       {node.id} {node.shortName}
                     </span>
                     <div className="gantt-track">
                       {visible > 0 && (
                         <div
-                          className="gantt-bar"
+                          className={`gantt-bar${status === "running" ? " gantt-bar-running" : ""}`}
                           style={{
                             left: `${leftPct}%`,
                             width: `${visible}%`,
-                            background: status === "failed" ? "#f87171" : "#22c55e",
+                            background:
+                              status === "failed"
+                                ? "#f87171"
+                                : status === "running"
+                                  ? undefined
+                                  : "#22c55e",
                           }}
                         />
                       )}
                     </div>
                     <span className="mono muted" style={{ textAlign: "right" }}>
-                      {ex?.duration_ms ? `${Math.round(ex.duration_ms / 1000)}s` : "—"}
+                      {status === "running"
+                        ? "Live"
+                        : ex?.duration_ms
+                          ? `${Math.round(ex.duration_ms / 1000)}s`
+                          : "—"}
                     </span>
                   </div>
                 );

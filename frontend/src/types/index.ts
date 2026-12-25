@@ -145,6 +145,12 @@ export interface FindingAnalysis {
   verification_guidance: string;
 }
 
+export interface FindingRetestResult {
+  finding: Finding;
+  retest_scan_id: string | null;
+  message: string;
+}
+
 export interface Report {
   id: string;
   scan_id: string;

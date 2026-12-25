@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from typing import Mapping
+from typing import Callable, Mapping
 
 from app.scanners.agent_context import (
     AgentExecutionContext,
@@ -120,6 +120,7 @@ class AgentOrchestrator:
         self,
         context: AgentExecutionContext,
         agent_ids: tuple[str, ...] | None = None,
+        on_batch_complete: Callable[[dict[str, AgentResult], datetime, datetime], None] | None = None,
     ) -> OrchestrationResult:
         """Run the specified (or all enabled) agents and aggregate outputs."""
         target_ids = (
@@ -136,10 +137,11 @@ class AgentOrchestrator:
 
         for batch in batches:
             batch_context = replace(context, discovered_assets=tuple(assets))
+            batch_started = datetime.now(timezone.utc)
             batch_results = self.executor.execute_batch(batch, batch_context)
+            batch_completed = datetime.now(timezone.utc)
             all_results.update(batch_results)
 
-            now = datetime.now(timezone.utc)
             for agent_id in batch:
                 result = batch_results[agent_id]
                 all_findings.extend(result.findings)
@@ -153,11 +155,14 @@ class AgentOrchestrator:
                             value=candidate.value,
                             asset_type=candidate.asset_type,
                             source_agent=agent_id,
-                            discovered_at=now,
+                            discovered_at=batch_completed,
                             metadata=dict(candidate.metadata),
                             scope_status="in_scope",
                         )
                     )
+
+            if on_batch_complete is not None:
+                on_batch_complete(batch_results, batch_started, batch_completed)
 
         return OrchestrationResult(
             results=all_results,

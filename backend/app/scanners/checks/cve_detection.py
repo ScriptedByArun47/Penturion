@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -189,9 +190,14 @@ class CVEDetectionAgent:
         self,
         urls: list[str],
         timeout_seconds: float,
+        rate_limit: int = 15,
+        http_timeout: int = 10,
     ) -> list[str] | None:
         if self._nuclei_runner is not None:
             return self._nuclei_runner(urls, timeout_seconds)
+
+        if os.getenv("PENTURION_DISABLE_EXTERNAL_TOOLS") == "1":
+            return None
 
         nuclei_bin = shutil.which("nuclei")
         if not nuclei_bin or not urls:
@@ -212,9 +218,9 @@ class CVEDetectionAgent:
                 "-severity",
                 "low,medium,high,critical",
                 "-rate-limit",
-                "15",
+                str(max(1, rate_limit)),
                 "-timeout",
-                "10",
+                str(max(1, http_timeout)),
                 "-o",
                 str(out_path),
             ]
@@ -249,9 +255,13 @@ class CVEDetectionAgent:
             if self._enable_external_tool:
                 target_urls = collect_target_urls(context)
                 if target_urls:
+                    rate_limit = int(context.metadata.get("requests_per_second") or 15)
+                    http_timeout = int(context.metadata.get("http_timeout_seconds") or 10)
                     nuclei_lines = self._run_nuclei(
                         target_urls,
                         float(context.timeout_seconds),
+                        rate_limit=rate_limit,
+                        http_timeout=http_timeout,
                     )
                     if nuclei_lines:
                         nuclei_findings = parse_nuclei_jsonl(nuclei_lines, context)

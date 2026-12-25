@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   analyzeFinding,
   getFindingEvidence,
   listFindings,
+  retestFinding,
   updateFinding,
 } from "../api/findings";
 import type { Finding, FindingAnalysis, FindingTriageStatus } from "../types";
@@ -12,6 +14,7 @@ import ThemeToggle from "../components/common/ThemeToggle";
 const SEVERITIES = ["all", "critical", "high", "medium", "low", "informational"] as const;
 
 export default function Findings() {
+  const navigate = useNavigate();
   const [findings, setFindings] = useState<Finding[]>([]);
   const [severityFilter, setSeverityFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
@@ -24,6 +27,7 @@ export default function Findings() {
   const [evidenceData, setEvidenceData] = useState<Record<string, unknown> | null>(null);
   const [analysis, setAnalysis] = useState<FindingAnalysis | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
+  const [retestScanId, setRetestScanId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -86,12 +90,31 @@ export default function Findings() {
     setUpdatingId(selectedFinding.id);
     setError(null);
     setNotice(null);
+    setRetestScanId(null);
     try {
       const updated = await updateFinding(selectedFinding.id, { status });
       setFindings((prev) => prev.map((f) => (f.id === updated.id ? updated : f)));
       setNotice(`Finding marked as ${status.replace("_", " ")}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update finding.");
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
+  const onRetest = async () => {
+    if (!selectedFinding) return;
+    setUpdatingId(selectedFinding.id);
+    setError(null);
+    setNotice(null);
+    setRetestScanId(null);
+    try {
+      const res = await retestFinding(selectedFinding.id);
+      setFindings((prev) => prev.map((f) => (f.id === res.finding.id ? res.finding : f)));
+      setRetestScanId(res.retest_scan_id);
+      setNotice(res.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to schedule retest.");
     } finally {
       setUpdatingId(null);
     }
@@ -165,7 +188,20 @@ export default function Findings() {
         </div>
       </div>
 
-      {notice && <div className="notice" role="status">{notice}</div>}
+      {notice && (
+        <div className="notice toolbar" role="status" style={{ justifyContent: "space-between" }}>
+          <span>{notice}</span>
+          {retestScanId && (
+            <button
+              type="button"
+              className="btn-ghost btn-sm"
+              onClick={() => navigate("/scans")}
+            >
+              View verification scan
+            </button>
+          )}
+        </div>
+      )}
       {error && <div className="error" role="alert">{error}</div>}
 
       <div className="grid2">
@@ -258,7 +294,7 @@ export default function Findings() {
                   type="button"
                   className="btn-ghost"
                   disabled={updatingId === selectedFinding.id}
-                  onClick={() => void onUpdateStatus("retest")}
+                  onClick={() => void onRetest()}
                 >
                   Retest
                 </button>

@@ -1,3 +1,6 @@
+import os
+os.environ.setdefault("PENTURION_DISABLE_EXTERNAL_TOOLS", "1")
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine

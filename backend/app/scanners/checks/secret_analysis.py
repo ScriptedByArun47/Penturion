@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -167,6 +168,9 @@ class SecretAnalysisAgent:
         if self._gitleaks_runner is not None:
             return self._gitleaks_runner(scan_dir)
 
+        if os.getenv("PENTURION_DISABLE_EXTERNAL_TOOLS") == "1":
+            return None
+
         gitleaks_bin = shutil.which("gitleaks")
         if not gitleaks_bin:
             return None
@@ -214,7 +218,7 @@ class SecretAnalysisAgent:
                     raise AgentExecutionCancelled("Secret analysis was cancelled.")
                 if asset.scope_status not in (None, "in_scope"):
                     continue
-                if asset.asset_type != "javascript_asset":
+                if asset.asset_type not in {"javascript_asset", "source_map"}:
                     continue
                 content = asset.metadata.get("content")
                 if isinstance(content, str) and content:
