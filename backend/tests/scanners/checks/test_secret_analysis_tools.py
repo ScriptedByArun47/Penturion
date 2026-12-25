@@ -77,3 +77,33 @@ def test_a10_falls_back_to_python_when_gitleaks_unavailable():
     f = result.findings[0]
     assert f.evidence["source"] == "python_rules"
     assert "AWS Access Key ID" in f.title
+
+
+def test_a10_parses_trufflehog_verified_active_secret():
+    fake_secret = "ghp_" + "AbCdEfGhIjKlMnOpQrStUvWxYz1234567890"
+    th_line = json.dumps(
+        {
+            "DetectorName": "Github",
+            "Verified": True,
+            "Raw": fake_secret,
+            "SourceMetadata": {
+                "Data": {
+                    "Filesystem": {"file": "/tmp/asset_0.js", "line": 12}
+                }
+            },
+        }
+    )
+    agent = SecretAnalysisAgent(
+        enable_external_tool=True,
+        gitleaks_runner=lambda _dir: None,
+        trufflehog_runner=lambda _dir: [th_line],
+    )
+    result = agent.execute(make_context(f'const t = "{fake_secret}";'))
+
+    assert result.success is True
+    assert len(result.findings) == 1
+    f = result.findings[0]
+    assert f.severity == "critical"
+    assert f.evidence["source"] == "trufflehog"
+    assert f.evidence["verified"] is True
+    assert f.evidence["line_number"] == 12

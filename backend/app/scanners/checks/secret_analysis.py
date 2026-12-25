@@ -152,8 +152,75 @@ def parse_gitleaks_json(
     return findings
 
 
+def parse_trufflehog_jsonl(
+    lines: list[str],
+    file_to_asset: dict[str, str],
+) -> list[ScanFinding]:
+    """Parse TruffleHog --json lines into ScanFindings with live/verified status."""
+    findings: list[ScanFinding] = []
+    seen: set[tuple[str, str, str]] = set()
+
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(item, dict):
+            continue
+
+        raw_secret = str(item.get("Raw") or "")
+        if not raw_secret:
+            continue
+
+        detector = str(item.get("DetectorName") or "Secret")
+        verified = bool(item.get("Verified", False))
+        source_meta = item.get("SourceMetadata") if isinstance(item.get("SourceMetadata"), dict) else {}
+        data_meta = source_meta.get("Data") if isinstance(source_meta.get("Data"), dict) else {}
+        fs_meta = data_meta.get("Filesystem") if isinstance(data_meta.get("Filesystem"), dict) else {}
+        file_path = str(fs_meta.get("file") or "")
+        asset_url = file_to_asset.get(Path(file_path).name, file_path)
+        masked = _mask_secret(raw_secret)
+        dedup_key = (asset_url, detector, masked)
+        if dedup_key in seen:
+            continue
+        seen.add(dedup_key)
+
+        findings.append(
+            ScanFinding(
+                title=(
+                    f"Verified active {detector} secret exposed in JavaScript asset"
+                    if verified
+                    else f"{detector} secret exposed in JavaScript asset"
+                ),
+                severity="critical" if verified else "high",
+                description=(
+                    f"TruffleHog detected a {detector} credential in client-side JavaScript "
+                    + ("and verified it is currently active/live." if verified else "(unverified/revoked).")
+                ),
+                evidence={
+                    "source": "trufflehog",
+                    "asset": asset_url,
+                    "pattern": detector,
+                    "masked_match": masked,
+                    "verified": verified,
+                    "line_number": fs_meta.get("line"),
+                    "entropy": round(_shannon_entropy(raw_secret), 2),
+                    "confidence": "high",
+                },
+                remediation=(
+                    "Immediately revoke and rotate the exposed credential, remove it from "
+                    "client-side code, and move sensitive operations to the backend."
+                ),
+            )
+        )
+    return findings
+
+
 class SecretAnalysisAgent:
-    """Analyze discovered JavaScript assets for exposed secrets (Gitleaks + Python fallback)."""
+    """Analyze discovered JavaScript assets for exposed secrets (TruffleHog, Gitleaks + Python)."""
 
     agent_id = "A10"
 
@@ -161,9 +228,35 @@ class SecretAnalysisAgent:
         self,
         enable_external_tool: bool = True,
         gitleaks_runner: Callable[[Path], str | None] | None = None,
+        trufflehog_runner: Callable[[Path], list[str] | None] | None = None,
     ) -> None:
         self._enable_external_tool = enable_external_tool
         self._gitleaks_runner = gitleaks_runner
+        self._trufflehog_runner = trufflehog_runner
+
+    def _run_trufflehog(self, scan_dir: Path, timeout_seconds: float) -> list[str] | None:
+        if self._trufflehog_runner is not None:
+            return self._trufflehog_runner(scan_dir)
+
+        th_bin = resolve_tool_binary("trufflehog")
+        if not th_bin:
+            return None
+
+        cmd = [th_bin, "filesystem", "--json", "--no-update", str(scan_dir)]
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=max(5.0, min(timeout_seconds, 60.0)),
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+        if proc.returncode not in (0, 183) or not proc.stdout.strip():
+            return None
+        return proc.stdout.splitlines()
 
     def _run_gitleaks(self, scan_dir: Path, timeout_seconds: float) -> str | None:
         if self._gitleaks_runner is not None:
@@ -238,6 +331,18 @@ class SecretAnalysisAgent:
                         file_to_asset[fname] = asset_url
                         (tmp_path / fname).write_text(content, encoding="utf-8")
 
+                    th_lines = self._run_trufflehog(tmp_path, float(context.timeout_seconds))
+                    if th_lines:
+                        for f in parse_trufflehog_jsonl(th_lines, file_to_asset):
+                            dedup_key = (
+                                str(f.evidence.get("asset", "")),
+                                str(f.evidence.get("pattern", "")),
+                                str(f.evidence.get("masked_match", "")),
+                            )
+                            if dedup_key not in seen:
+                                seen.add(dedup_key)
+                                findings.append(f)
+
                     raw_report = self._run_gitleaks(tmp_path, float(context.timeout_seconds))
                     if raw_report:
                         gl_findings = parse_gitleaks_json(raw_report, file_to_asset)
@@ -247,7 +352,10 @@ class SecretAnalysisAgent:
                                 str(f.evidence.get("pattern", "")),
                                 str(f.evidence.get("masked_match", "")),
                             )
-                            if dedup_key not in seen:
+                            if not any(
+                                k[0] == dedup_key[0] and k[2] == dedup_key[2]
+                                for k in seen
+                            ):
                                 seen.add(dedup_key)
                                 findings.append(f)
 

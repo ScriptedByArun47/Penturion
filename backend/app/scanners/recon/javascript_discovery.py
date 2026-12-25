@@ -247,10 +247,14 @@ class JavaScriptDiscoveryAgent:
                                                     and isinstance(parsed_map.get("sources"), list)
                                                 ):
                                                     seen_maps.add(map_candidate_url)
+                                                    source_paths = [
+                                                        str(s) for s in parsed_map["sources"] if isinstance(s, str)
+                                                    ][:50]
                                                     sources_content = parsed_map.get("sourcesContent") or []
                                                     combined_src = "\n".join(
                                                         s for s in sources_content if isinstance(s, str)
                                                     )
+                                                    add_endpoints(_extract_js_endpoints(combined_src), js_url)
                                                     candidates.append(
                                                         AssetCandidate(
                                                             value=map_candidate_url,
@@ -258,6 +262,7 @@ class JavaScriptDiscoveryAgent:
                                                             metadata={
                                                                 "source_js": js_url,
                                                                 "sources_count": len(parsed_map["sources"]),
+                                                                "source_paths": source_paths,
                                                                 "content": combined_src[: self._max_js_bytes],
                                                             },
                                                         )
@@ -274,6 +279,7 @@ class JavaScriptDiscoveryAgent:
                                                                 "url": map_candidate_url,
                                                                 "source_js": js_url,
                                                                 "sources_count": len(parsed_map["sources"]),
+                                                                "source_paths": source_paths[:15],
                                                                 "http_status": map_resp.status_code,
                                                                 "confidence": "high",
                                                             },

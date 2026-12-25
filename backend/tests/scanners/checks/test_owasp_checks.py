@@ -73,6 +73,31 @@ def test_a11_detects_weak_csp_weak_hsts_and_cors_reflection():
     assert titles["CORS arbitrary origin reflection with credentials"].severity == "high"
 
 
+def test_a11_detects_cors_null_origin():
+    def handler(req: httpx.Request) -> httpx.Response:
+        origin = req.headers.get("Origin")
+        headers = {
+            "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'",
+            "X-Content-Type-Options": "nosniff",
+            "Strict-Transport-Security": "max-age=31536000",
+            "Referrer-Policy": "no-referrer",
+            "Permissions-Policy": "geolocation=()",
+        }
+        if origin == "null":
+            headers["Access-Control-Allow-Origin"] = "null"
+            headers["Access-Control-Allow-Credentials"] = "true"
+        return httpx.Response(200, headers=headers, text="ok")
+
+    result = SecurityHeadersAgent(
+        client_factory=client_factory_for(handler)
+    ).execute(make_context())
+
+    assert result.success is True
+    assert len(result.findings) == 1
+    assert result.findings[0].title == "CORS null origin allowed with credentials"
+    assert result.findings[0].severity == "high"
+
+
 def test_a09_extracts_inline_scripts_and_source_maps_into_a10():
     inline_secret = "ghp_" + "AbCdEfGhIjKlMnOpQrStUvWxYz1234567890"
     stripe_secret = "sk_" + "live_51AbCdEfGhIjKlMnOpQrStUvWxYz1234"
@@ -108,7 +133,11 @@ def test_a09_extracts_inline_scripts_and_source_maps_into_a10():
     ).execute(make_context())
 
     assert a09_res.success is True
-    assert any(f.title == "JavaScript source map exposed" for f in a09_res.findings)
+    map_findings = [f for f in a09_res.findings if f.title == "JavaScript source map exposed"]
+    assert len(map_findings) == 1
+    assert map_findings[0].evidence["source_paths"] == ["src/config.ts"]
+    map_assets = [c for c in a09_res.asset_candidates if c.asset_type == "source_map"]
+    assert map_assets[0].metadata["source_paths"] == ["src/config.ts"]
 
     discovered = tuple(
         DiscoveredAsset(

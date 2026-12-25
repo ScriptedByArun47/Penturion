@@ -123,3 +123,25 @@ def test_a06_parses_whatweb_json_and_bootstrap_express():
     assert res.success is True
     vals = {c.value for c in res.asset_candidates}
     assert {"Express / Node.js", "Next.js", "Bootstrap/5.3.2", "Swagger UI"}.issubset(vals)
+
+
+def test_a12_parses_testssl_json_enumerating_protocols_and_ciphers():
+    import json
+
+    ts_payload = json.dumps(
+        [
+            {"id": "TLS1", "severity": "MEDIUM", "finding": "TLS 1.0 offered"},
+            {"id": "RC4", "severity": "HIGH", "finding": "RC4 cipher suites offered", "cve": "CVE-2013-2566"},
+            {"id": "TLS1_3", "severity": "OK", "finding": "offered"},
+        ]
+    )
+    agent = TLSConfigurationAgent(
+        enable_external_tool=True,
+        testssl_runner=lambda host, port, timeout: ts_payload,
+    )
+    result = agent.execute(make_context())
+    assert result.success is True
+    titles = {f.title: f for f in result.findings}
+    assert set(titles.keys()) == {"TLS configuration issue: TLS1", "TLS configuration issue: RC4"}
+    assert titles["TLS configuration issue: RC4"].severity == "high"
+    assert titles["TLS configuration issue: RC4"].evidence["source"] == "testssl.sh"

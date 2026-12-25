@@ -21,6 +21,24 @@ _MIN_HSTS_MAX_AGE = 15552000  # 180 days
 _HSTS_MAX_AGE_RE = re.compile(r"max-age\s*=\s*(\d+)", re.IGNORECASE)
 _UNTRUSTED_CORS_ORIGIN = "https://penturion-cors-check.invalid"
 
+_EXTRA_SECURITY_HEADERS: dict[str, tuple[str, str, str]] = {
+    "x-frame-options": (
+        "Missing X-Frame-Options header",
+        "X-Frame-Options helps protect against clickjacking attacks when CSP frame-ancestors is not set.",
+        "low",
+    ),
+    "referrer-policy": (
+        "Missing Referrer-Policy header",
+        "Referrer-Policy controls how much referrer information is included with requests.",
+        "informational",
+    ),
+    "permissions-policy": (
+        "Missing Permissions-Policy header",
+        "Permissions-Policy restricts access to browser features such as camera, microphone, and geolocation.",
+        "informational",
+    ),
+}
+
 
 def _parse_csp_directives(csp_value: str) -> dict[str, list[str]]:
     directives: dict[str, list[str]] = {}
@@ -124,53 +142,59 @@ class SecurityHeadersAgent:
                     raise AgentExecutionCancelled("CORS analysis was cancelled.")
 
                 hostname = urlsplit(url).hostname or ""
-                if not context.request_limiter.acquire(hostname, timeout=per_request_timeout):
-                    continue
-                try:
-                    resp = client.get(url, headers={"Origin": _UNTRUSTED_CORS_ORIGIN})
-                except httpx.HTTPError:
-                    continue
-                finally:
-                    context.request_limiter.release(hostname)
+                for test_origin in (_UNTRUSTED_CORS_ORIGIN, "null"):
+                    if not context.request_limiter.acquire(hostname, timeout=per_request_timeout):
+                        continue
+                    try:
+                        resp = client.get(url, headers={"Origin": test_origin})
+                    except httpx.HTTPError:
+                        continue
+                    finally:
+                        context.request_limiter.release(hostname)
 
-                acao = (resp.headers.get("access-control-allow-origin") or "").strip()
-                acac = (resp.headers.get("access-control-allow-credentials") or "").strip().lower()
+                    acao = (resp.headers.get("access-control-allow-origin") or "").strip()
+                    acac = (resp.headers.get("access-control-allow-credentials") or "").strip().lower()
 
-                if acao == _UNTRUSTED_CORS_ORIGIN:
-                    with_creds = acac == "true"
-                    findings.append(
-                        ScanFinding(
-                            title=(
-                                "CORS arbitrary origin reflection with credentials"
-                                if with_creds
-                                else "CORS arbitrary origin reflection"
-                            ),
-                            severity="high" if with_creds else "medium",
-                            description=(
-                                "The server reflects untrusted Origin headers in "
-                                "Access-Control-Allow-Origin"
-                                + (" alongside Access-Control-Allow-Credentials: true." if with_creds else ".")
-                            ),
-                            evidence={
-                                "url": url,
-                                "origin": origin,
-                                "test_origin": _UNTRUSTED_CORS_ORIGIN,
-                                "acao": acao,
-                                "acac": acac or "false",
-                                "http_status": resp.status_code,
-                                "confidence": "high",
-                                "cvss_vector": (
-                                    "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:N/A:N"
+                    if acao == test_origin:
+                        with_creds = acac == "true"
+                        is_null = test_origin == "null"
+                        findings.append(
+                            ScanFinding(
+                                title=(
+                                    "CORS null origin allowed with credentials"
+                                    if is_null and with_creds
+                                    else "CORS null origin allowed"
+                                    if is_null
+                                    else "CORS arbitrary origin reflection with credentials"
                                     if with_creds
-                                    else "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:N/A:N"
+                                    else "CORS arbitrary origin reflection"
                                 ),
-                            },
-                            remediation=(
-                                "Validate the Origin header against an explicit allowlist of "
-                                "trusted domains instead of reflecting arbitrary origins."
-                            ),
+                                severity="high" if with_creds else "medium",
+                                description=(
+                                    f"The server trusts Origin '{test_origin}' in Access-Control-Allow-Origin"
+                                    + (" alongside Access-Control-Allow-Credentials: true." if with_creds else ".")
+                                ),
+                                evidence={
+                                    "url": url,
+                                    "origin": origin,
+                                    "test_origin": test_origin,
+                                    "acao": acao,
+                                    "acac": acac or "false",
+                                    "http_status": resp.status_code,
+                                    "confidence": "high",
+                                    "cvss_vector": (
+                                        "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:N/A:N"
+                                        if with_creds
+                                        else "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:N/A:N"
+                                    ),
+                                },
+                                remediation=(
+                                    "Validate the Origin header against an explicit allowlist of "
+                                    "trusted domains and never trust the 'null' origin."
+                                ),
+                            )
                         )
-                    )
+                        break
         finally:
             client.close()
         return findings
@@ -237,6 +261,31 @@ class SecurityHeadersAgent:
                         )
 
                 csp_val = response.headers.get("content-security-policy")
+                csp_directives = _parse_csp_directives(csp_val) if csp_val else {}
+
+                for header, (title, description, sev) in _EXTRA_SECURITY_HEADERS.items():
+                    if header == "x-frame-options" and "frame-ancestors" in csp_directives:
+                        continue
+                    if header not in response.headers:
+                        key = (origin, f"missing:{header}")
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        findings.append(
+                            ScanFinding(
+                                title=title,
+                                severity=sev,
+                                description=description,
+                                evidence={
+                                    "url": url,
+                                    "missing_header": header,
+                                    "http_status": response.status_code,
+                                    "confidence": "high",
+                                },
+                                remediation=f"Configure the {header} response header on production HTTP responses.",
+                            )
+                        )
+
                 if csp_val and (origin, "weak:csp") not in seen:
                     weak_csp = _check_weak_csp(url, csp_val, response.status_code)
                     if weak_csp is not None:

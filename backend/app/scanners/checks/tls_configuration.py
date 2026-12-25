@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import ipaddress
+import json
 import socket
 import ssl
+import subprocess
+import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Protocol
+from pathlib import Path
+from typing import Callable, Protocol
 from urllib.parse import urlsplit
 
 from app.scanners.agent_context import AgentExecutionContext
@@ -17,6 +21,7 @@ from app.scanners.checks._http_helper import collect_target_urls
 from app.scanners.executor import AgentExecutionCancelled
 from app.scanners.recon.dns_safety import DNSResolutionError, resolve_public_destination
 from app.scanners.scope import ScopeValidationError, is_prohibited_ip, normalize_hostname
+from app.scanners.tool_runner import resolve_tool_binary
 
 
 DEPRECATED_TLS_VERSIONS = {"TLSv1", "TLSv1.1", "SSLv3", "SSLv2"}
@@ -69,13 +74,109 @@ class DefaultTLSInspector:
                 )
 
 
+_TESTSSL_SEVERITY_MAP = {
+    "CRITICAL": "critical",
+    "HIGH": "high",
+    "MEDIUM": "medium",
+    "LOW": "low",
+    "WARN": "low",
+}
+
+
+def parse_testssl_json(raw_json: str, url: str, hostname: str, port: int) -> list[ScanFinding]:
+    """Parse testssl.sh --jsonfile output into ScanFindings for weak protocols/ciphers/TLS bugs."""
+    try:
+        items = json.loads(raw_json)
+    except ValueError:
+        return []
+    if not isinstance(items, list):
+        return []
+
+    findings: list[ScanFinding] = []
+    seen_ids: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        raw_sev = str(item.get("severity") or "").upper()
+        if raw_sev not in _TESTSSL_SEVERITY_MAP:
+            continue
+        check_id = str(item.get("id") or "tls_issue")
+        if check_id in seen_ids:
+            continue
+        seen_ids.add(check_id)
+        finding_text = str(item.get("finding") or check_id)
+        findings.append(
+            ScanFinding(
+                title=f"TLS configuration issue: {check_id}",
+                severity=_TESTSSL_SEVERITY_MAP[raw_sev],
+                description=finding_text,
+                evidence={
+                    "source": "testssl.sh",
+                    "url": url,
+                    "hostname": hostname,
+                    "port": port,
+                    "check_id": check_id,
+                    "finding": finding_text,
+                    "cve": item.get("cve"),
+                    "confidence": "high",
+                },
+                remediation=(
+                    "Disable deprecated TLS/SSL protocols and weak cipher suites, "
+                    "and enforce TLS 1.2+ with AEAD ciphers."
+                ),
+            )
+        )
+    return findings
+
+
+def _run_testssl(hostname: str, port: int, timeout_seconds: float) -> str | None:
+    binary = resolve_tool_binary("testssl.sh") or resolve_tool_binary("testssl")
+    if not binary:
+        return None
+    with tempfile.TemporaryDirectory(prefix="penturion-testssl-") as tmpdir:
+        out_path = Path(tmpdir) / "testssl.json"
+        cmd = [
+            binary,
+            "--quiet",
+            "--warnings",
+            "off",
+            "--jsonfile",
+            str(out_path),
+            f"{hostname}:{port}",
+        ]
+        try:
+            subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=float(max(15.0, min(timeout_seconds, 90.0))),
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if not out_path.is_file():
+            return None
+        try:
+            return out_path.read_text(encoding="utf-8")
+        except OSError:
+            return None
+
+
 class TLSConfigurationAgent:
     """Analyze TLS protocol version and certificate expiry on HTTPS hosts."""
 
     agent_id = "A12"
 
-    def __init__(self, inspector: TLSInspector | None = None) -> None:
+    def __init__(
+        self,
+        inspector: TLSInspector | None = None,
+        enable_external_tool: bool = True,
+        testssl_runner: Callable[[str, int, float], str | None] | None = None,
+    ) -> None:
+        self._custom_inspector = inspector is not None
         self._inspector = inspector or DefaultTLSInspector()
+        self._enable_external_tool = enable_external_tool
+        self._testssl_runner = testssl_runner
 
     def execute(self, context: AgentExecutionContext) -> AgentResult:
         if context.cancel_event.is_set():
@@ -109,7 +210,18 @@ class TLSConfigurationAgent:
                 if not context.request_limiter.acquire(hostname, timeout=per_host_timeout):
                     continue
 
+                info: TLSProbeInfo | None = None
                 try:
+                    if self._enable_external_tool and not self._custom_inspector:
+                        raw_ts = (self._testssl_runner or _run_testssl)(
+                            hostname,
+                            port,
+                            float(context.timeout_seconds),
+                        )
+                        if raw_ts:
+                            findings.extend(parse_testssl_json(raw_ts, url, hostname, port))
+                            continue
+
                     info = self._inspector.inspect(hostname, port, per_host_timeout)
                 except (OSError, ssl.SSLError, DNSResolutionError, ScopeValidationError):
                     continue

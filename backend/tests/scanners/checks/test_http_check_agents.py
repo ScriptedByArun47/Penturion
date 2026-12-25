@@ -55,15 +55,25 @@ def test_a11_security_headers_flags_missing_headers():
 
     assert result.success is True
     assert result.agent_id == "A11"
-    assert len(result.findings) == 3
-    assert all(f.severity == "low" for f in result.findings)
+    missing = {f.evidence["missing_header"] for f in result.findings}
+    assert {
+        "content-security-policy",
+        "x-content-type-options",
+        "strict-transport-security",
+        "x-frame-options",
+        "referrer-policy",
+        "permissions-policy",
+    }.issubset(missing)
 
 
 def test_a11_security_headers_passes_when_all_present():
     headers = {
-        "Content-Security-Policy": "default-src 'self'",
+        "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'",
         "X-Content-Type-Options": "nosniff",
         "Strict-Transport-Security": "max-age=31536000",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "strict-origin-when-cross-origin",
+        "Permissions-Policy": "geolocation=()",
     }
     factory = client_factory_for(lambda req: httpx.Response(200, headers=headers))
     result = SecurityHeadersAgent(client_factory=factory).execute(make_context())
