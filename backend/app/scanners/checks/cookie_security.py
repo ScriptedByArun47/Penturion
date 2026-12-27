@@ -169,6 +169,60 @@ class CookieSecurityAgent:
                                 )
                             )
 
+                    domain_attr = next((a.split("=", 1)[1] for a in attrs if a.startswith("domain=")), None)
+                    path_attr = next((a.split("=", 1)[1] for a in attrs if a.startswith("path=")), None)
+
+                    if is_session and domain_attr:
+                        key = (host, name, "broad_domain")
+                        if key not in seen:
+                            seen.add(key)
+                            findings.append(
+                                ScanFinding(
+                                    title=f"Session cookie '{name}' sets overly broad Domain attribute",
+                                    severity="low",
+                                    description=(
+                                        f"Setting Domain={domain_attr} exposes the session cookie to "
+                                        "all subdomains instead of scoping it as a host-only cookie."
+                                    ),
+                                    evidence={
+                                        "url": url,
+                                        "cookie": name,
+                                        "domain": domain_attr,
+                                        "path": path_attr,
+                                        "set_cookie_masked": masked_raw,
+                                        "confidence": "high",
+                                    },
+                                    remediation=(
+                                        "Omit the Domain attribute (and consider the __Host- cookie prefix) "
+                                        "so the session cookie is bound strictly to the issuing host."
+                                    ),
+                                )
+                            )
+
+                    if name.startswith("__Host-") and (not is_https or "secure" not in attrs or domain_attr or path_attr != "/"):
+                        key = (host, name, "host_prefix_violation")
+                        if key not in seen:
+                            seen.add(key)
+                            findings.append(
+                                ScanFinding(
+                                    title=f"Cookie '{name}' violates __Host- prefix requirements",
+                                    severity="low",
+                                    description=(
+                                        "Cookies using the __Host- prefix must be set over HTTPS with Secure, "
+                                        "Path=/, and no Domain attribute."
+                                    ),
+                                    evidence={
+                                        "url": url,
+                                        "cookie": name,
+                                        "domain": domain_attr,
+                                        "path": path_attr,
+                                        "set_cookie_masked": masked_raw,
+                                        "confidence": "high",
+                                    },
+                                    remediation="Ensure __Host- cookies include Secure, Path=/, and omit Domain.",
+                                )
+                            )
+
             return AgentResult(
                 agent_id=self.agent_id,
                 success=True,

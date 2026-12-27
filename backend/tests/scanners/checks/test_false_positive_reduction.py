@@ -133,3 +133,65 @@ def test_a16_ignores_allow_header_on_405_stub():
 
     assert result.success is True
     assert result.findings == ()
+
+
+def test_a14_detects_dotnet_node_ruby_traces_and_internal_ip_email():
+    from app.scanners.checks.information_disclosure import InformationDisclosureAgent
+
+    body = (
+        "TypeError: Cannot read properties of undefined\n"
+        "    at Object.<anonymous> (/srv/app/index.js:42:11)\n"
+        "app/controllers/users_controller.rb:18:in `show'\n"
+        "System.NullReferenceException: Object reference not set\n"
+        "   at App.Controllers.HomeController.Index()\n"
+        "Backend host: 10.24.12.88, contact: devops@corp-internal.io, ignore: user@example.com"
+    )
+    result = InformationDisclosureAgent(
+        client_factory=client_factory_for(lambda req: httpx.Response(500, text=body))
+    ).execute(make_context())
+
+    assert result.success is True
+    titles = {f.title: f for f in result.findings}
+    assert "Potential Node.js stack trace disclosed in response" in titles
+    assert "Potential Ruby / Rails stack trace disclosed in response" in titles
+    assert "Potential .NET stack trace disclosed in response" in titles
+    assert "Internal IPv4 address disclosed in HTTP response" in titles
+    assert titles["Internal IPv4 address disclosed in HTTP response"].evidence["internal_ips"] == ["10.24.12.88"]
+    assert "Email address(es) disclosed in HTTP response" in titles
+    assert titles["Email address(es) disclosed in HTTP response"].evidence["emails"] == ["devops@corp-internal.io"]
+
+
+def test_a15_flags_broad_domain_and_host_prefix_violation():
+    headers = [
+        ("set-cookie", "sessionid=abc123; Domain=.example.com; Path=/; Secure; HttpOnly; SameSite=Lax"),
+        ("set-cookie", "__Host-token=xyz; Domain=app.example.com; Path=/app; Secure; HttpOnly; SameSite=Strict"),
+    ]
+    result = CookieSecurityAgent(
+        client_factory=client_factory_for(lambda req: httpx.Response(200, headers=headers))
+    ).execute(make_context())
+
+    assert result.success is True
+    titles = {f.title for f in result.findings}
+    assert "Session cookie 'sessionid' sets overly broad Domain attribute" in titles
+    assert "Cookie '__Host-token' violates __Host- prefix requirements" in titles
+
+
+def test_a16_confirms_xst_when_trace_echoes_canary():
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.method == "OPTIONS":
+            return httpx.Response(200, headers={"Allow": "GET, OPTIONS, TRACE"})
+        if req.method == "TRACE":
+            canary = req.headers.get("X-Penturion-Trace", "")
+            return httpx.Response(200, text=f"TRACE / HTTP/1.1\r\nX-Penturion-Trace: {canary}\r\n")
+        return httpx.Response(200)
+
+    result = HTTPMethodAnalysisAgent(
+        client_factory=client_factory_for(handler)
+    ).execute(make_context())
+
+    assert result.success is True
+    titles = {f.title: f for f in result.findings}
+    assert "Cross-Site Tracing (XST) confirmed via TRACE echo" in titles
+    xst = titles["Cross-Site Tracing (XST) confirmed via TRACE echo"]
+    assert xst.severity == "medium"
+    assert xst.evidence["xst_confirmed"] is True

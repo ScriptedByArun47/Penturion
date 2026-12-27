@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from app.config import settings
 from app.scanners.agent_context import AgentExecutionContext
 from app.scanners.agent_result import AgentResult
 from app.scanners.base import ScanFinding
@@ -19,6 +20,100 @@ from app.scanners.checks._http_helper import collect_target_urls
 from app.scanners.executor import AgentExecutionCancelled
 from app.scanners.scope import ScopeValidationError, validate_target_in_scope
 from app.scanners.tool_runner import resolve_tool_binary
+
+
+@dataclass(frozen=True)
+class CatalogCVERule:
+    """Version-range CVE rule loaded from a local JSON catalog or feed."""
+
+    cve_id: str
+    product: str
+    min_version: tuple[int, ...] | None
+    max_version_exclusive: tuple[int, ...] | None
+    max_version_inclusive: tuple[int, ...] | None
+    severity: str
+    summary: str
+    remediation: str
+    cvss_vector: str | None = None
+
+
+_DEFAULT_CATALOG_PATH = Path(__file__).resolve().with_name("cve_catalog.json")
+_PRODUCT_VERSION_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9._-]{1,40})[/_\s-]v?(\d+(?:\.\d+){1,3})")
+
+
+def parse_version_tuple(raw: str | None) -> tuple[int, ...] | None:
+    """Parse a dotted numeric version string into a comparable 3-tuple."""
+    if not raw or not isinstance(raw, str):
+        return None
+    cleaned = raw.strip().lstrip("vV")
+    parts = re.findall(r"\d+", cleaned)
+    if len(parts) < 2:
+        return None
+    nums = [int(p) for p in parts[:3]]
+    while len(nums) < 3:
+        nums.append(0)
+    return tuple(nums)
+
+
+def version_in_range(
+    ver: tuple[int, ...],
+    min_ver: tuple[int, ...] | None,
+    max_excl: tuple[int, ...] | None,
+    max_incl: tuple[int, ...] | None,
+) -> bool:
+    if min_ver is not None and ver < min_ver:
+        return False
+    if max_excl is not None and ver >= max_excl:
+        return False
+    if max_incl is not None and ver > max_incl:
+        return False
+    return True
+
+
+def load_cve_catalog(feed_path: str | Path | None = None) -> tuple[CatalogCVERule, ...]:
+    """Load built-in cve_catalog.json and optional custom local CVE JSON feed."""
+    paths: list[Path] = []
+    if _DEFAULT_CATALOG_PATH.is_file():
+        paths.append(_DEFAULT_CATALOG_PATH)
+    if feed_path:
+        extra = Path(feed_path).expanduser()
+        if extra.is_file() and extra != _DEFAULT_CATALOG_PATH:
+            paths.append(extra)
+
+    rules: list[CatalogCVERule] = []
+    seen_ids: set[tuple[str, str]] = set()
+    for p in paths:
+        try:
+            payload = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(payload, list):
+            continue
+        for item in payload:
+            if not isinstance(item, dict):
+                continue
+            cve_id = str(item.get("cve_id") or "").strip()
+            product = str(item.get("product") or "").strip().lower()
+            if not cve_id or not product:
+                continue
+            key = (cve_id, product)
+            if key in seen_ids:
+                continue
+            seen_ids.add(key)
+            rules.append(
+                CatalogCVERule(
+                    cve_id=cve_id,
+                    product=product,
+                    min_version=parse_version_tuple(item.get("min_version")),
+                    max_version_exclusive=parse_version_tuple(item.get("max_version_exclusive")),
+                    max_version_inclusive=parse_version_tuple(item.get("max_version_inclusive")),
+                    severity=_normalize_severity(item.get("severity")),
+                    summary=str(item.get("summary") or f"Known vulnerability {cve_id} affecting {product}."),
+                    remediation=str(item.get("remediation") or "Upgrade to a patched release."),
+                    cvss_vector=item.get("cvss_vector"),
+                )
+            )
+    return tuple(rules)
 
 
 @dataclass(frozen=True)
@@ -182,10 +277,12 @@ class CVEDetectionAgent:
         rules: tuple[KnownVulnerabilityRule, ...] = KNOWN_CVE_RULES,
         enable_external_tool: bool = True,
         nuclei_runner: Callable[[list[str], float], list[str] | None] | None = None,
+        catalog_path: str | Path | None = None,
     ) -> None:
         self._rules = rules
         self._enable_external_tool = enable_external_tool
         self._nuclei_runner = nuclei_runner
+        self._catalog_path = catalog_path
 
     def _run_nuclei(
         self,
@@ -272,7 +369,18 @@ class CVEDetectionAgent:
                                 for cid in cve:
                                     seen_cves.add((str(cid), str(nf.evidence.get("matched_at", ""))))
 
-            # 2. Offline Python banner correlation (fallback + complementary check)
+            # 2. Offline Python banner correlation (catalog version ranges + regex rules)
+            feed_path = (
+                self._catalog_path
+                or (
+                    str(context.metadata.get("cve_feed_path"))
+                    if context.metadata.get("cve_feed_path")
+                    else None
+                )
+                or settings.cve_feed_path
+            )
+            catalog_rules = load_cve_catalog(feed_path)
+
             for asset in context.discovered_assets:
                 if context.cancel_event.is_set():
                     raise AgentExecutionCancelled("CVE detection was cancelled.")
@@ -282,6 +390,48 @@ class CVEDetectionAgent:
                 if asset.asset_type not in {"technology", "service"}:
                     continue
 
+                # 2a. Version-range matching against local JSON CVE catalog
+                for pv_match in _PRODUCT_VERSION_RE.finditer(asset.value):
+                    prod_name = pv_match.group(1).lower()
+                    parsed_ver = parse_version_tuple(pv_match.group(2))
+                    if parsed_ver is None:
+                        continue
+                    for crule in catalog_rules:
+                        if crule.product not in prod_name and prod_name not in crule.product:
+                            continue
+                        if not version_in_range(
+                            parsed_ver,
+                            crule.min_version,
+                            crule.max_version_exclusive,
+                            crule.max_version_inclusive,
+                        ):
+                            continue
+                        key = (crule.cve_id, asset.value)
+                        if key in seen_cves:
+                            continue
+                        seen_cves.add(key)
+                        evidence: dict[str, object] = {
+                            "source": "python_catalog",
+                            "cve_id": crule.cve_id,
+                            "technology": asset.value,
+                            "matched_banner": pv_match.group(0),
+                            "source_url": asset.metadata.get("url"),
+                            "confidence": "medium",
+                            "note": "Matched via version-range CVE catalog; verify vendor backport status.",
+                        }
+                        if crule.cvss_vector:
+                            evidence["cvss_vector"] = crule.cvss_vector
+                        findings.append(
+                            ScanFinding(
+                                title=f"Potential {crule.cve_id} affecting {asset.value}",
+                                severity=crule.severity,
+                                description=crule.summary,
+                                evidence=evidence,
+                                remediation=crule.remediation,
+                            )
+                        )
+
+                # 2b. Fallback regex rules (deduplicated against catalog hits)
                 for rule in self._rules:
                     match = rule.product_pattern.search(asset.value)
                     if match:
@@ -289,7 +439,7 @@ class CVEDetectionAgent:
                         if key in seen_cves:
                             continue
                         seen_cves.add(key)
-                        evidence: dict[str, object] = {
+                        evidence = {
                             "source": "python_rules",
                             "cve_id": rule.cve_id,
                             "technology": asset.value,

@@ -123,7 +123,9 @@ def test_a15_cookie_security_passes_for_hardened_cookie():
 
 def test_a16_http_method_analysis_flags_unsafe_methods():
     def handler(req: httpx.Request) -> httpx.Response:
-        assert req.method == "OPTIONS"
+        assert req.method in {"OPTIONS", "TRACE"}
+        if req.method == "TRACE":
+            return httpx.Response(405)
         return httpx.Response(200, headers={"Allow": "GET, HEAD, OPTIONS, TRACE, DELETE"})
 
     factory = client_factory_for(handler)

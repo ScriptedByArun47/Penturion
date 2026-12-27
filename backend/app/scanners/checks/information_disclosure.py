@@ -43,7 +43,30 @@ ERROR_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "Java stack trace",
         re.compile(r'Exception in thread "[^"]+"\s+[a-zA-Z0-9_.]+Exception'),
     ),
+    (
+        ".NET stack trace",
+        re.compile(r"Server Error in '/' Application\.|System\.[A-Za-z0-9_.]+Exception:.*\n\s*at\s+"),
+    ),
+    (
+        "Node.js stack trace",
+        re.compile(r"(?:TypeError|ReferenceError|SyntaxError|Error):[^\n]+\n\s+at\s+[^\n]+\.m?js:\d+:\d+"),
+    ),
+    (
+        "Ruby / Rails stack trace",
+        re.compile(r"\S+\.rb:\d+:in\s+`[^']+'|ActionController::RoutingError"),
+    ),
 )
+
+_INTERNAL_IP_RE = re.compile(
+    r"\b(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})\b"
+)
+_EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,12})\b")
+_IGNORED_EMAIL_DOMAINS = {"example.com", "example.org", "example.net", "test.com", "localhost"}
+
+
+def _is_valid_ipv4(ip_str: str) -> bool:
+    parts = ip_str.split(".")
+    return len(parts) == 4 and all(p.isdigit() and 0 <= int(p) <= 255 for p in parts)
 
 
 class InformationDisclosureAgent:
@@ -159,6 +182,50 @@ class InformationDisclosureAgent:
                                 ),
                             )
                         )
+
+                internal_ips = sorted(
+                    {m.group(1) for m in _INTERNAL_IP_RE.finditer(body) if _is_valid_ipv4(m.group(1))}
+                )
+                if internal_ips and (host, "internal_ip") not in seen_errors:
+                    seen_errors.add((host, "internal_ip"))
+                    findings.append(
+                        ScanFinding(
+                            title="Internal IPv4 address disclosed in HTTP response",
+                            severity="low",
+                            description="The HTTP response body contains private RFC1918 IPv4 address(es).",
+                            evidence={
+                                "url": url,
+                                "internal_ips": internal_ips[:10],
+                                "http_status": response.status_code,
+                                "confidence": "high",
+                            },
+                            remediation="Remove internal network addresses from client-facing responses and headers.",
+                        )
+                    )
+
+                emails = sorted(
+                    {
+                        m.group(1)
+                        for m in _EMAIL_RE.finditer(body)
+                        if m.group(1).split("@", 1)[1].lower() not in _IGNORED_EMAIL_DOMAINS
+                    }
+                )
+                if emails and (host, "email") not in seen_errors:
+                    seen_errors.add((host, "email"))
+                    findings.append(
+                        ScanFinding(
+                            title="Email address(es) disclosed in HTTP response",
+                            severity="informational",
+                            description="The HTTP response body exposes contact or developer email address(es).",
+                            evidence={
+                                "url": url,
+                                "emails": emails[:10],
+                                "http_status": response.status_code,
+                                "confidence": "medium",
+                            },
+                            remediation="Avoid exposing internal or developer email addresses in public responses.",
+                        )
+                    )
 
             return AgentResult(
                 agent_id=self.agent_id,

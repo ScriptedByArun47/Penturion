@@ -1,0 +1,182 @@
+[
+  {
+    "cve_id": "CVE-2021-41773",
+    "product": "apache",
+    "min_version": "2.4.49",
+    "max_version_inclusive": "2.4.49",
+    "severity": "critical",
+    "summary": "Apache HTTP Server 2.4.49 path traversal and remote code execution vulnerability.",
+    "remediation": "Upgrade Apache HTTP Server to 2.4.51 or later.",
+    "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+  },
+  {
+    "cve_id": "CVE-2021-42013",
+    "product": "apache",
+    "min_version": "2.4.50",
+    "max_version_inclusive": "2.4.50",
+    "severity": "critical",
+    "summary": "Apache HTTP Server 2.4.50 path traversal and RCE bypass.",
+    "remediation": "Upgrade Apache HTTP Server to 2.4.51 or later.",
+    "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+  },
+  {
+    "cve_id": "CVE-2023-25690",
+    "product": "apache",
+    "min_version": "2.4.51",
+    "max_version_exclusive": "2.4.56",
+    "severity": "high",
+    "summary": "Apache HTTP Server mod_proxy HTTP request smuggling vulnerability.",
+    "remediation": "Upgrade Apache HTTP Server to 2.4.56 or later.",
+    "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N"
+  },
+  {
+    "cve_id": "CVE-2021-23017",
+    "product": "nginx",
+    "min_version": "0.6.18",
+    "max_version_exclusive": "1.20.1",
+    "severity": "medium",
+    "summary": "nginx DNS resolver off-by-one heap write vulnerability.",
+    "remediation": "Upgrade nginx to 1.20.1+ or 1.21.0+.",
+    "cvss_vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:L/A:H"
+  },
+  {
+    "cve_id": "CVE-2022-41741",
+    "product": "nginx",
+    "min_version": "1.1.3",
+    "max_version_exclusive": "1.22.1",
+    "severity": "medium",
+    "summary": "nginx ngx_http_mp4_module memory corruption vulnerability.",
+    "remediation": "Upgrade nginx to 1.22.1 or 1.23.2+.",
+    "cvss_vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+  },
+  {
+    "cve_id": "CVE-2019-11043",
+    "product": "php",
+    "min_version": "7.1.0",
+    "max_version_exclusive": "7.3.11",
+    "severity": "high",
+    "summary": "PHP-FPM remote code execution vulnerability in PHP 7.1–7.3.",
+    "remediation": "Upgrade PHP to a currently supported 8.x release.",
+    "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+  },
+  {
+    "cve_id": "CVE-2024-4577",
+    "product": "php",
+    "min_version": "8.0.0",
+    "max_version_exclusive": "8.3.8",
+    "severity": "critical",
+    "summary": "PHP CGI argument injection vulnerability on Windows.",
+    "remediation": "Upgrade PHP to 8.3.8, 8.2.20, or 8.1.29+.",
+    "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+  },
+  {
+    "cve_id": "CVE-2024-6387",
+    "product": "openssh",
+    "min_version": "8.5.0",
+    "max_version_exclusive": "9.8.0",
+    "severity": "high",
+    "summary": "OpenSSH regreSSHion signal handler race condition (unauthenticated RCE on glibc).",
+    "remediation": "Upgrade OpenSSH to 9.8p1 or apply vendor security patches.",
+    "cvss_vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H"
+  },
+  {
+    "cve_id": "CVE-2023-38408",
+    "product": "openssh",
+    "min_version": "5.5.0",
+    "max_version_exclusive": "9.3.2",
+    "severity": "high",
+    "summary": "OpenSSH ssh-agent PKCS#11 remote code execution via forwarded agent.",
+    "remediation": "Upgrade OpenSSH to 9.3p2 or later.",
+    "cvss_vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H"
+  },
+  {
+    "cve_id": "CVE-2020-11022",
+    "product": "jquery",
+    "min_version": "1.2.0",
+    "max_version_exclusive": "3.5.0",
+    "severity": "medium",
+    "summary": "jQuery prior to 3.5.0 contains DOM manipulation XSS vulnerabilities.",
+    "remediation": "Upgrade jQuery to 3.5.0 or later.",
+    "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N"
+  },
+  {
+    "cve_id": "CVE-2019-11358",
+    "product": "jquery",
+    "min_version": "1.0.0",
+    "max_version_exclusive": "3.4.0",
+    "severity": "medium",
+    "summary": "jQuery prior to 3.4.0 is vulnerable to Object.prototype pollution via $.extend.",
+    "remediation": "Upgrade jQuery to 3.5.0 or later.",
+    "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N"
+  },
+  {
+    "cve_id": "CVE-2019-8331",
+    "product": "bootstrap",
+    "min_version": "3.0.0",
+    "max_version_exclusive": "4.3.1",
+    "severity": "medium",
+    "summary": "Bootstrap tooltip/popover data-template XSS vulnerability.",
+    "remediation": "Upgrade Bootstrap to 4.3.1+ or 5.x.",
+    "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N"
+  },
+  {
+    "cve_id": "CVE-2024-6484",
+    "product": "bootstrap",
+    "min_version": "3.0.0",
+    "max_version_exclusive": "3.4.2",
+    "severity": "medium",
+    "summary": "Bootstrap 3.x carousel data-target XSS vulnerability.",
+    "remediation": "Upgrade Bootstrap to 5.x.",
+    "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N"
+  },
+  {
+    "cve_id": "CVE-2023-2745",
+    "product": "wordpress",
+    "min_version": "4.0.0",
+    "max_version_exclusive": "6.2.1",
+    "severity": "medium",
+    "summary": "WordPress core directory traversal via wp-lang parameter.",
+    "remediation": "Upgrade WordPress to 6.2.1 or the latest supported release.",
+    "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N"
+  },
+  {
+    "cve_id": "CVE-2022-22965",
+    "product": "spring",
+    "min_version": "5.3.0",
+    "max_version_exclusive": "5.3.18",
+    "severity": "critical",
+    "summary": "Spring Framework RCE via Data Binding on JDK 9+ (Spring4Shell).",
+    "remediation": "Upgrade Spring Framework to 5.3.18+ or 5.2.20+.",
+    "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+  },
+  {
+    "cve_id": "CVE-2020-1938",
+    "product": "tomcat",
+    "min_version": "7.0.0",
+    "max_version_exclusive": "9.0.31",
+    "severity": "high",
+    "summary": "Apache Tomcat AJP Ghostcat file read and inclusion vulnerability.",
+    "remediation": "Upgrade Apache Tomcat to 9.0.31+ and disable unused AJP connectors.",
+    "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+  },
+  {
+    "cve_id": "CVE-2024-21626",
+    "product": "express",
+    "min_version": "4.0.0",
+    "max_version_exclusive": "4.19.2",
+    "severity": "medium",
+    "summary": "Express.js open redirect vulnerability via malformed URLs in res.redirect().",
+    "remediation": "Upgrade Express.js to 4.19.2 or later.",
+    "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N"
+  },
+  {
+    "cve_id": "CVE-2022-0543",
+    "product": "redis",
+    "min_version": "5.0.0",
+    "max_version_exclusive": "6.2.7",
+    "severity": "critical",
+    "summary": "Redis Lua sandbox escape leading to remote code execution.",
+    "remediation": "Upgrade Redis and restrict network access via firewall/bind.",
+    "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H"
+  }
+]

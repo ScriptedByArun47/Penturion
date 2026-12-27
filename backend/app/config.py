@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     tools_bin_dir: str | None = None
     directory_wordlist_path: str | None = None
+    cve_feed_path: str | None = None
     jwt_secret_key: str
     access_token_expire_minutes: int = 15
 

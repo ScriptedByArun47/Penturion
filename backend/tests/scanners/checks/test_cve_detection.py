@@ -100,5 +100,53 @@ def test_a13_python_fallback_when_nuclei_unavailable():
     assert len(result.findings) == 1
     f = result.findings[0]
     assert "CVE-2021-41773" in f.title
-    assert f.evidence["source"] == "python_rules"
+    assert f.evidence["source"] in {"python_catalog", "python_rules"}
     assert f.evidence["confidence"] == "medium"
+
+
+def test_a13_matches_version_range_catalog_and_custom_json_feed(tmp_path):
+    custom_feed = tmp_path / "custom_cves.json"
+    custom_feed.write_text(
+        json.dumps(
+            [
+                {
+                    "cve_id": "CVE-2024-99999",
+                    "product": "caddy",
+                    "min_version": "2.0.0",
+                    "max_version_exclusive": "2.7.5",
+                    "severity": "high",
+                    "summary": "Custom feed vulnerability.",
+                    "remediation": "Upgrade Caddy to 2.7.5+.",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    assets = (
+        DiscoveredAsset(
+            value="OpenSSH_8.9p1",
+            asset_type="service",
+            source_agent="A04",
+            discovered_at=datetime.now(timezone.utc),
+            scope_status="in_scope",
+            metadata={"url": "app.example.com:22"},
+        ),
+        DiscoveredAsset(
+            value="Caddy/2.6.4",
+            asset_type="technology",
+            source_agent="A06",
+            discovered_at=datetime.now(timezone.utc),
+            scope_status="in_scope",
+            metadata={"url": "https://app.example.com/"},
+        ),
+    )
+    agent = CVEDetectionAgent(
+        enable_external_tool=False,
+        catalog_path=custom_feed,
+    )
+    result = agent.execute(make_context(extra_assets=assets))
+
+    assert result.success is True
+    cves = {f.evidence["cve_id"] for f in result.findings}
+    assert "CVE-2024-6387" in cves  # OpenSSH regreSSHion from built-in catalog
+    assert "CVE-2024-99999" in cves  # Custom feed match

@@ -97,3 +97,73 @@ def test_a17_detects_open_redirect_reflection_and_db_error():
     assert titles["Database error triggered via 'q' (SQLi risk)"].severity == "high"
     # /logout should have been skipped
     assert len(result.findings) == 3
+
+
+def test_a17_authenticated_post_forms_and_two_user_idor():
+    def handler(req: httpx.Request) -> httpx.Response:
+        auth = req.headers.get("Authorization")
+        if req.url.path == "/api/orders" and req.method == "GET":
+            if not auth:
+                return httpx.Response(401, text="Unauthorized")
+            return httpx.Response(200, json={"order_id": 42, "total": 99.0})
+
+        if req.url.path == "/profile/update" and req.method == "POST":
+            if auth != "Bearer userA":
+                return httpx.Response(403, text="Forbidden")
+            form = parse_qs(req.content.decode("utf-8"))
+            bio = form.get("bio", [""])[0]
+            if "penturion9x7" in bio:
+                return httpx.Response(
+                    200,
+                    headers={"content-type": "text/html"},
+                    text=f"<div>Updated: {bio}</div>",
+                )
+            return httpx.Response(200, headers={"content-type": "text/html"}, text="<div>Updated</div>")
+
+        return httpx.Response(200, text="ok")
+
+    transport = httpx.MockTransport(handler)
+    factory = lambda timeout: httpx.Client(transport=transport, timeout=timeout)
+
+    assets = (
+        DiscoveredAsset(
+            value="https://app.example.com/api/orders?order_id=42",
+            asset_type="endpoint",
+            source_agent="A05",
+            discovered_at=datetime.now(timezone.utc),
+            scope_status="in_scope",
+        ),
+        DiscoveredAsset(
+            value="https://app.example.com/profile/update",
+            asset_type="endpoint",
+            source_agent="A05",
+            discovered_at=datetime.now(timezone.utc),
+            scope_status="in_scope",
+            metadata={"method": "POST", "form_params": ["bio"]},
+        ),
+    )
+    ctx = AgentExecutionContext(
+        scan_id="scan-a17-auth",
+        target="example.com",
+        target_type="domain",
+        authorized_value="example.com",
+        timeout_seconds=30,
+        cancel_event=Event(),
+        request_limiter=FakeLimiter(),
+        discovered_assets=assets,
+        metadata={
+            "auth_headers": {"Authorization": "Bearer userA"},
+            "secondary_auth_headers": {"Authorization": "Bearer userB"},
+        },
+    )
+
+    result = ActiveParameterAnalysisAgent(
+        client_factory=factory,
+        enable_external_tool=False,
+    ).execute(ctx)
+
+    assert result.success is True
+    titles = {f.title: f for f in result.findings}
+    assert "Potential IDOR / Broken Access Control across user sessions" in titles
+    assert titles["Potential IDOR / Broken Access Control across user sessions"].severity == "high"
+    assert "Unencoded POST input reflection in 'bio' (XSS risk)" in titles

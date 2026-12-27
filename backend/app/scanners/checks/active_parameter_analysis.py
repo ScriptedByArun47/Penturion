@@ -51,6 +51,17 @@ _REDIRECT_CANARY_HOST = "penturion-redirect.invalid"
 _REDIRECT_CANARY_URL = f"https://{_REDIRECT_CANARY_HOST}/"
 _REFLECTION_CANARY = 'penturion9x7"<>'
 
+_IDOR_PARAM_HINTS = {
+    "id",
+    "user_id",
+    "account_id",
+    "order_id",
+    "profile_id",
+    "doc_id",
+    "invoice_id",
+    "project_id",
+}
+
 _DB_ERROR_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("MySQL syntax error", re.compile(r"You have an error in your SQL syntax|Warning:\s*mysql_fetch_", re.IGNORECASE)),
     ("SQLSTATE error", re.compile(r"SQLSTATE\[[0-9A-Z]+\]", re.IGNORECASE)),
@@ -117,12 +128,45 @@ class ActiveParameterAnalysisAgent:
 
         return urls
 
+    def _collect_post_forms(self, context: AgentExecutionContext) -> list[tuple[str, list[str]]]:
+        forms: list[tuple[str, list[str]]] = []
+        seen: set[str] = set()
+        for asset in context.discovered_assets:
+            if asset.scope_status not in (None, "in_scope"):
+                continue
+            if asset.asset_type != "endpoint":
+                continue
+            method = str(asset.metadata.get("method") or "GET").upper()
+            raw_params = asset.metadata.get("form_params")
+            if method != "POST" or not isinstance(raw_params, list) or not raw_params:
+                continue
+            lower_path = urlsplit(asset.value).path.lower()
+            if any(frag in lower_path for frag in _SKIP_PATH_FRAGMENTS):
+                continue
+            try:
+                validate_target_in_scope(
+                    asset.value,
+                    context.authorized_value,
+                    context.target_type,
+                )
+            except ScopeValidationError:
+                continue
+            if asset.value not in seen:
+                seen.add(asset.value)
+                params = [str(p) for p in raw_params if isinstance(p, str) and p.strip()][: self._max_params_per_url]
+                if params:
+                    forms.append((asset.value, params))
+                    if len(forms) >= self._max_endpoints:
+                        break
+        return forms
+
     def _run_nuclei_dast(
         self,
         urls: list[str],
         timeout_seconds: float,
         rate_limit: int,
         http_timeout: int,
+        auth_headers: dict[str, str] | None = None,
     ) -> list[str] | None:
         if self._nuclei_dast_runner is not None:
             return self._nuclei_dast_runner(urls, timeout_seconds, rate_limit, http_timeout)
@@ -150,6 +194,9 @@ class ActiveParameterAnalysisAgent:
                 "-o",
                 str(out_path),
             ]
+            if auth_headers:
+                for k, v in auth_headers.items():
+                    cmd.extend(["-H", f"{k}: {v}"])
             try:
                 subprocess.run(
                     cmd,
@@ -173,14 +220,28 @@ class ActiveParameterAnalysisAgent:
 
         try:
             urls = self._collect_parameterized_urls(context)
-            if not urls:
+            post_forms = self._collect_post_forms(context)
+            if not urls and not post_forms:
                 return AgentResult(agent_id=self.agent_id, success=True)
+
+            raw_auth = context.metadata.get("auth_headers")
+            auth_headers: dict[str, str] | None = (
+                {str(k): str(v) for k, v in raw_auth.items()}
+                if isinstance(raw_auth, dict) and raw_auth
+                else None
+            )
+            raw_sec_auth = context.metadata.get("secondary_auth_headers")
+            sec_auth_headers: dict[str, str] | None = (
+                {str(k): str(v) for k, v in raw_sec_auth.items()}
+                if isinstance(raw_sec_auth, dict) and raw_sec_auth
+                else None
+            )
 
             findings: list[ScanFinding] = []
             seen_findings: set[tuple[str, str, str]] = set()
 
             # 1. Optional Nuclei DAST pass when available
-            if self._enable_external_tool and self._client_factory is None:
+            if self._enable_external_tool and self._client_factory is None and urls:
                 rate_limit = int(context.metadata.get("requests_per_second") or 15)
                 http_timeout = int(context.metadata.get("http_timeout_seconds") or 10)
                 nuclei_lines = self._run_nuclei_dast(
@@ -188,6 +249,7 @@ class ActiveParameterAnalysisAgent:
                     float(context.timeout_seconds),
                     rate_limit,
                     http_timeout,
+                    auth_headers=auth_headers,
                 )
                 if nuclei_lines:
                     findings.extend(parse_nuclei_jsonl(nuclei_lines, context))
@@ -217,13 +279,69 @@ class ActiveParameterAnalysisAgent:
                     if not context.request_limiter.acquire(hostname, timeout=per_request_timeout):
                         continue
                     try:
-                        baseline_resp = client.get(base_url, follow_redirects=False)
+                        baseline_resp = client.get(
+                            base_url,
+                            headers=auth_headers,
+                            follow_redirects=False,
+                        )
                     except httpx.HTTPError:
                         continue
                     finally:
                         context.request_limiter.release(hostname)
 
                     baseline_body = baseline_resp.text or ""
+
+                    # Optional two-user IDOR check when both primary & secondary auth headers exist
+                    has_idor_param = any(p.lower() in _IDOR_PARAM_HINTS for p, _ in params)
+                    if (
+                        has_idor_param
+                        and auth_headers
+                        and sec_auth_headers
+                        and baseline_resp.status_code == 200
+                        and baseline_body
+                    ):
+                        if context.request_limiter.acquire(hostname, timeout=per_request_timeout):
+                            try:
+                                unauth_resp = client.get(base_url, follow_redirects=False)
+                                sec_resp = client.get(
+                                    base_url,
+                                    headers=sec_auth_headers,
+                                    follow_redirects=False,
+                                )
+                                if (
+                                    unauth_resp.status_code in (401, 403)
+                                    and sec_resp.status_code == 200
+                                    and sec_resp.text == baseline_body
+                                ):
+                                    key = (parsed.path, "idor", "two_user")
+                                    if key not in seen_findings:
+                                        seen_findings.add(key)
+                                        findings.append(
+                                            ScanFinding(
+                                                title="Potential IDOR / Broken Access Control across user sessions",
+                                                severity="high",
+                                                description=(
+                                                    "An authenticated endpoint returned the same protected resource "
+                                                    "to a secondary user session while rejecting unauthenticated requests."
+                                                ),
+                                                evidence={
+                                                    "url": base_url,
+                                                    "primary_status": baseline_resp.status_code,
+                                                    "secondary_status": sec_resp.status_code,
+                                                    "unauthenticated_status": unauth_resp.status_code,
+                                                    "confidence": "medium",
+                                                    "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N",
+                                                },
+                                                remediation=(
+                                                    "Enforce object-level authorization checks verifying that the "
+                                                    "authenticated user owns or is permitted to access the requested ID."
+                                                ),
+                                            )
+                                        )
+                            except httpx.HTTPError:
+                                pass
+                            finally:
+                                context.request_limiter.release(hostname)
 
                     for param_name, _ in params:
                         if context.cancel_event.is_set():
@@ -236,7 +354,11 @@ class ActiveParameterAnalysisAgent:
                             redir_url = _replace_query_param(base_url, param_name, _REDIRECT_CANARY_URL)
                             if context.request_limiter.acquire(hostname, timeout=per_request_timeout):
                                 try:
-                                    r_resp = client.get(redir_url, follow_redirects=False)
+                                    r_resp = client.get(
+                                        redir_url,
+                                        headers=auth_headers,
+                                        follow_redirects=False,
+                                    )
                                     loc = r_resp.headers.get("location", "")
                                     loc_host = (urlsplit(loc).hostname or "").lower()
                                     if 300 <= r_resp.status_code < 400 and loc_host == _REDIRECT_CANARY_HOST:
@@ -274,7 +396,11 @@ class ActiveParameterAnalysisAgent:
                         refl_url = _replace_query_param(base_url, param_name, _REFLECTION_CANARY)
                         if context.request_limiter.acquire(hostname, timeout=per_request_timeout):
                             try:
-                                x_resp = client.get(refl_url, follow_redirects=False)
+                                x_resp = client.get(
+                                    refl_url,
+                                    headers=auth_headers,
+                                    follow_redirects=False,
+                                )
                                 x_ctype = x_resp.headers.get("content-type", "").lower()
                                 x_body = x_resp.text or ""
                                 if (
@@ -317,7 +443,11 @@ class ActiveParameterAnalysisAgent:
                         sqli_url = _replace_query_param(base_url, param_name, "'")
                         if context.request_limiter.acquire(hostname, timeout=per_request_timeout):
                             try:
-                                s_resp = client.get(sqli_url, follow_redirects=False)
+                                s_resp = client.get(
+                                    sqli_url,
+                                    headers=auth_headers,
+                                    follow_redirects=False,
+                                )
                                 s_body = s_resp.text or ""
                                 for label, pattern in _DB_ERROR_PATTERNS:
                                     if pattern.search(s_body) and not pattern.search(baseline_body):
@@ -344,6 +474,121 @@ class ActiveParameterAnalysisAgent:
                                                         "Use parameterized queries / prepared statements and "
                                                         "suppress raw database error messages."
                                                     ),
+                                                )
+                                            )
+                                        break
+                            except httpx.HTTPError:
+                                pass
+                            finally:
+                                context.request_limiter.release(hostname)
+
+                # 3. POST form parameter testing (discovered by A05)
+                for form_url, form_params in post_forms:
+                    if context.cancel_event.is_set():
+                        raise AgentExecutionCancelled("Active parameter analysis was cancelled.")
+                    if time.monotonic() >= deadline:
+                        break
+                    parsed = urlsplit(form_url)
+                    hostname = parsed.hostname or ""
+                    base_data = {p: "test" for p in form_params}
+
+                    if not context.request_limiter.acquire(hostname, timeout=per_request_timeout):
+                        continue
+                    try:
+                        base_post = client.post(
+                            form_url,
+                            data=base_data,
+                            headers=auth_headers,
+                            follow_redirects=False,
+                        )
+                    except httpx.HTTPError:
+                        continue
+                    finally:
+                        context.request_limiter.release(hostname)
+
+                    base_post_body = base_post.text or ""
+                    for param_name in form_params:
+                        if context.cancel_event.is_set():
+                            raise AgentExecutionCancelled("Active parameter analysis was cancelled.")
+                        if time.monotonic() >= deadline:
+                            break
+
+                        refl_data = {**base_data, param_name: _REFLECTION_CANARY}
+                        if context.request_limiter.acquire(hostname, timeout=per_request_timeout):
+                            try:
+                                xp = client.post(
+                                    form_url,
+                                    data=refl_data,
+                                    headers=auth_headers,
+                                    follow_redirects=False,
+                                )
+                                x_ctype = xp.headers.get("content-type", "").lower()
+                                x_body = xp.text or ""
+                                if (
+                                    "text/html" in x_ctype
+                                    and _REFLECTION_CANARY in x_body
+                                    and _REFLECTION_CANARY not in base_post_body
+                                ):
+                                    key = (parsed.path, param_name, "post_reflected_input")
+                                    if key not in seen_findings:
+                                        seen_findings.add(key)
+                                        findings.append(
+                                            ScanFinding(
+                                                title=f"Unencoded POST input reflection in '{param_name}' (XSS risk)",
+                                                severity="medium",
+                                                description=(
+                                                    f"POST form parameter '{param_name}' is reflected unescaped "
+                                                    "in an HTML response."
+                                                ),
+                                                evidence={
+                                                    "url": form_url,
+                                                    "method": "POST",
+                                                    "parameter": param_name,
+                                                    "canary": _REFLECTION_CANARY,
+                                                    "http_status": xp.status_code,
+                                                    "confidence": "high",
+                                                    "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
+                                                },
+                                                remediation="Apply context-aware HTML output encoding on POST parameters.",
+                                            )
+                                        )
+                            except httpx.HTTPError:
+                                pass
+                            finally:
+                                context.request_limiter.release(hostname)
+
+                        sqli_data = {**base_data, param_name: "'"}
+                        if context.request_limiter.acquire(hostname, timeout=per_request_timeout):
+                            try:
+                                sp = client.post(
+                                    form_url,
+                                    data=sqli_data,
+                                    headers=auth_headers,
+                                    follow_redirects=False,
+                                )
+                                s_body = sp.text or ""
+                                for label, pattern in _DB_ERROR_PATTERNS:
+                                    if pattern.search(s_body) and not pattern.search(base_post_body):
+                                        key = (parsed.path, param_name, f"post_db_error:{label}")
+                                        if key not in seen_findings:
+                                            seen_findings.add(key)
+                                            findings.append(
+                                                ScanFinding(
+                                                    title=f"Database error triggered via POST '{param_name}' (SQLi risk)",
+                                                    severity="high",
+                                                    description=(
+                                                        f"A syntax probe on POST parameter '{param_name}' triggered a {label}."
+                                                    ),
+                                                    evidence={
+                                                        "url": form_url,
+                                                        "method": "POST",
+                                                        "parameter": param_name,
+                                                        "matched_error": label,
+                                                        "http_status": sp.status_code,
+                                                        "confidence": "high",
+                                                        "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+                                                    },
+                                                    remediation="Use parameterized queries / prepared statements for POST inputs.",
                                                 )
                                             )
                                         break
