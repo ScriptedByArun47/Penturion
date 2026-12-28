@@ -47,3 +47,45 @@ class AgentExecutionResponse(BaseModel):
     duration_ms: int | None = None
     findings_count: int
     assets_discovered: int
+    error_message: str | None = None
+
+
+class ScanCompareFindingItem(BaseModel):
+    change: Literal["new", "fixed", "still_open"]
+    title: str
+    severity: str
+    scanner_name: str
+    in_baseline: bool
+    in_current: bool
+
+
+class ScanCompareResponse(BaseModel):
+    baseline_scan_id: str
+    current_scan_id: str
+    new_count: int
+    fixed_count: int
+    still_open_count: int
+    severity_before: dict[str, int]
+    severity_now: dict[str, int]
+    items: list[ScanCompareFindingItem]
+
+
+class CoverageHostCell(BaseModel):
+    agent_id: str
+    agent_name: str
+    host: str
+    status: Literal["tested", "findings", "failed", "skipped"]
+    findings_count: int = 0
+    error_message: str | None = None
+
+
+class ScanCoverageResponse(BaseModel):
+    scan_id: str
+    target: str
+    hosts: list[str]
+    agents: list[str]
+    completed_pct: int
+    failed_count: int
+    skipped_count: int
+    cells: list[CoverageHostCell]
+    not_covered: list[str]

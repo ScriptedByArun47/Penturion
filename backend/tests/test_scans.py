@@ -229,3 +229,141 @@ def test_repeated_cancel_endpoint_is_idempotent(auth_client, target_id):
         first.json()["cancel_requested_at"]
         == second.json()["cancel_requested_at"]
     )
+
+
+def test_compare_scans_returns_new_fixed_and_still_open(auth_client, target_id):
+    from tests.test_scan_lifecycle import create_queued_scan, get_test_db
+    from app.models.finding import Finding
+
+    baseline_id = create_queued_scan(auth_client, target_id)
+    current_id = create_queued_scan(auth_client, target_id)
+
+    db_generator, db = get_test_db(auth_client)
+    try:
+        db.add_all(
+            [
+                Finding(
+                    scan_id=baseline_id,
+                    scanner_name="A11",
+                    title="Missing HSTS header",
+                    severity="low",
+                    description="HSTS missing",
+                    evidence={},
+                    remediation="Add HSTS",
+                ),
+                Finding(
+                    scan_id=baseline_id,
+                    scanner_name="A14",
+                    title="Verbose Server header",
+                    severity="info",
+                    description="Server banner",
+                    evidence={},
+                    remediation="Hide banner",
+                ),
+                Finding(
+                    scan_id=current_id,
+                    scanner_name="A14",
+                    title="Verbose Server header",
+                    severity="info",
+                    description="Server banner",
+                    evidence={},
+                    remediation="Hide banner",
+                ),
+                Finding(
+                    scan_id=current_id,
+                    scanner_name="A17",
+                    title="Reflected XSS in q",
+                    severity="high",
+                    description="Reflected XSS",
+                    evidence={},
+                    remediation="Encode output",
+                ),
+            ]
+        )
+        db.commit()
+    finally:
+        db_generator.close()
+
+    res = auth_client.get(
+        f"/api/v1/scans/{current_id}/compare",
+        params={"baseline_scan_id": baseline_id},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["new_count"] == 1
+    assert body["fixed_count"] == 1
+    assert body["still_open_count"] == 1
+    changes = {item["title"]: item["change"] for item in body["items"]}
+    assert changes["Reflected XSS in q"] == "new"
+    assert changes["Missing HSTS header"] == "fixed"
+    assert changes["Verbose Server header"] == "still_open"
+
+
+def test_get_scan_coverage_returns_matrix_and_counts(auth_client, target_id):
+    from tests.test_scan_lifecycle import create_queued_scan, get_test_db
+    from app.models.agent_execution import AgentExecution
+    from app.models.finding import Finding
+
+    scan_id = create_queued_scan(auth_client, target_id)
+
+    db_generator, db = get_test_db(auth_client)
+    try:
+        db.add_all(
+            [
+                AgentExecution(
+                    scan_id=scan_id,
+                    agent_id="A01",
+                    agent_name="Subdomain Discovery",
+                    attempt_number=1,
+                    status="completed",
+                    findings_count=0,
+                    assets_discovered=1,
+                ),
+                AgentExecution(
+                    scan_id=scan_id,
+                    agent_id="A11",
+                    agent_name="Security Headers",
+                    attempt_number=1,
+                    status="completed",
+                    findings_count=1,
+                    assets_discovered=0,
+                ),
+                AgentExecution(
+                    scan_id=scan_id,
+                    agent_id="A12",
+                    agent_name="TLS Configuration",
+                    attempt_number=1,
+                    status="failed",
+                    findings_count=0,
+                    assets_discovered=0,
+                    error_message="TLS handshake timeout",
+                ),
+                Finding(
+                    scan_id=scan_id,
+                    scanner_name="A11",
+                    title="Missing CSP",
+                    severity="medium",
+                    description="CSP missing",
+                    evidence={},
+                    remediation="Add CSP",
+                ),
+            ]
+        )
+        db.commit()
+    finally:
+        db_generator.close()
+
+    res = auth_client.get(f"/api/v1/scans/{scan_id}/coverage")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["scan_id"] == scan_id
+    assert body["failed_count"] >= 1
+    assert body["skipped_count"] >= 1
+    assert len(body["hosts"]) >= 1
+    assert len(body["agents"]) >= 16
+    cells = {(c["agent_id"], c["host"]): c for c in body["cells"]}
+    host = body["hosts"][0]
+    assert cells[("A01", host)]["status"] == "tested"
+    assert cells[("A11", host)]["status"] == "findings"
+    assert cells[("A12", host)]["status"] == "failed"
+    assert cells[("A12", host)]["error_message"] == "TLS handshake timeout"

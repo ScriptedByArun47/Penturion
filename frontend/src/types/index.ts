@@ -113,6 +113,48 @@ export interface AgentExecution {
   duration_ms: number | null;
   findings_count: number;
   assets_discovered: number;
+  error_message?: string | null;
+}
+
+export interface ScanCompareFindingItem {
+  change: "new" | "fixed" | "still_open";
+  title: string;
+  severity: string;
+  scanner_name: string;
+  in_baseline: boolean;
+  in_current: boolean;
+}
+
+export interface ScanCompareResponse {
+  baseline_scan_id: string;
+  current_scan_id: string;
+  new_count: number;
+  fixed_count: number;
+  still_open_count: number;
+  severity_before: Record<string, number>;
+  severity_now: Record<string, number>;
+  items: ScanCompareFindingItem[];
+}
+
+export interface CoverageHostCell {
+  agent_id: string;
+  agent_name: string;
+  host: string;
+  status: "tested" | "findings" | "failed" | "skipped";
+  findings_count: number;
+  error_message?: string | null;
+}
+
+export interface ScanCoverageResponse {
+  scan_id: string;
+  target: string;
+  hosts: string[];
+  agents: string[];
+  completed_pct: number;
+  failed_count: number;
+  skipped_count: number;
+  cells: CoverageHostCell[];
+  not_covered: string[];
 }
 
 // ---------- Findings & Reports ----------
@@ -178,6 +220,7 @@ export interface ReportDownloadOptions {
   include_summary?: boolean;
   include_scope?: boolean;
   include_evidence?: boolean;
+  only_in_report?: boolean;
 }
 
 // ---------- Settings ----------

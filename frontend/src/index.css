@@ -53,6 +53,12 @@ body {
   font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
+  transition: background-color 250ms ease, color 250ms ease;
+}
+
+:focus-visible {
+  outline: 2px solid var(--brand-color);
+  outline-offset: 2px;
 }
 
 a {
@@ -81,6 +87,7 @@ a:hover {
   position: sticky;
   top: 0;
   height: 100vh;
+  transition: background-color 250ms ease, border-color 250ms ease;
 }
 
 .brand {
@@ -173,6 +180,7 @@ a:hover {
   flex: 1;
   min-width: 0;
   background: var(--bg);
+  transition: background-color 250ms ease;
 }
 
 .content {
@@ -181,6 +189,24 @@ a:hover {
   display: flex;
   flex-direction: column;
   gap: 18px;
+}
+
+@keyframes pageEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.page-enter {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  animation: pageEnter 250ms ease-out;
 }
 
 /* Page Header */
@@ -219,6 +245,11 @@ a:hover {
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 18px 20px;
+  transition: background-color 250ms ease, border-color 150ms ease, color 250ms ease;
+}
+
+.card:hover {
+  border-color: var(--muted);
 }
 
 .card h2 {
@@ -303,6 +334,11 @@ a:hover {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  transition: background-color 250ms ease, border-color 150ms ease, color 250ms ease;
+}
+
+.kpi-card:hover {
+  border-color: var(--muted);
 }
 
 .kpi-label {
@@ -578,15 +614,18 @@ textarea::placeholder {
   background: var(--panel-elevated);
 }
 
-.table tbody tr {
-  transition: background 0.12s ease;
+.table tbody tr,
+table tbody tr {
+  transition: background-color 150ms ease;
 }
 
-.table tbody tr:hover {
+.table tbody tr:hover,
+table tbody tr:hover {
   background: rgba(255, 255, 255, 0.03);
 }
 
-[data-theme="light"] .table tbody tr:hover {
+[data-theme="light"] .table tbody tr:hover,
+[data-theme="light"] table tbody tr:hover {
   background: #f8fafc;
 }
 
@@ -635,12 +674,14 @@ textarea::placeholder {
 
 /* Tabs */
 .tab-group {
+  position: relative;
   display: inline-flex;
   gap: 4px;
   border-bottom: 1px solid var(--line-soft);
 }
 
 .tab-btn {
+  position: relative;
   background: transparent;
   border: 0;
   border-bottom: 2px solid transparent;
@@ -649,28 +690,97 @@ textarea::placeholder {
   font-size: 0.84rem;
   font-weight: 600;
   border-radius: 0;
+  transition: color 150ms ease;
 }
 
 .tab-btn.active {
   background: transparent;
   color: var(--text);
-  border-bottom-color: var(--brand-color);
+}
+
+.tab-indicator {
+  position: absolute;
+  bottom: -1px;
+  left: 0;
+  height: 2px;
+  background: var(--brand-color);
+  transition: transform 200ms cubic-bezier(0.25, 0.8, 0.25, 1), width 200ms cubic-bezier(0.25, 0.8, 0.25, 1);
+  pointer-events: none;
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes agentNodeEnter {
+  from {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.agent-node-enter {
+  animation: agentNodeEnter 550ms cubic-bezier(0.2, 0.9, 0.3, 1.25) both;
+}
+
+.agent-node-surface {
+  transition: stroke 350ms ease, fill 350ms ease, filter 350ms ease, stroke-width 350ms ease, opacity 350ms ease;
+}
+
+.edge-fade-enter {
+  animation: fadeIn 600ms ease-out both;
+}
+
+.edge-path-transition {
+  transition: stroke 450ms ease, stroke-width 300ms ease, opacity 350ms ease;
+}
+
+.edge-label-enter {
+  animation: fadeIn 500ms ease-out both;
+}
+
+.finding-panel-enter {
+  animation: fadeIn 350ms ease-out both;
+}
+
+.compare-bar-fill {
+  transition: width 400ms cubic-bezier(0.25, 0.8, 0.25, 1);
+}
+
+.compare-row-enter {
+  animation: fadeIn 200ms ease-out both;
 }
 
 @keyframes flowDash {
   to {
-    stroke-dashoffset: -24;
+    stroke-dashoffset: -16;
   }
 }
 
 .flow-edge-animated {
-  stroke-dasharray: 6 6;
-  animation: flowDash 1.2s linear infinite;
+  stroke-dasharray: 5 11;
+  animation: flowDash 1.6s linear infinite;
+}
+
+.flow-edge-running {
+  animation-duration: 0.8s;
+}
+
+.flow-edge-selected {
+  animation-duration: 0.6s;
 }
 
 .flow-edge-paused {
-  stroke-dasharray: 6 6;
-  animation: none;
+  animation-play-state: paused;
 }
 
 @keyframes agentPulse {
@@ -804,6 +914,7 @@ textarea::placeholder {
   bottom: 0;
   border-radius: 9999px;
   background: #22c55e;
+  transition: width 130ms linear, left 130ms linear, background-color 350ms ease;
 }
 
 /* Auth Pages */
@@ -825,4 +936,15 @@ textarea::placeholder {
 
 .auth-card .brand {
   padding: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

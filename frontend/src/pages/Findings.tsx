@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   analyzeFinding,
   getFindingEvidence,
@@ -15,6 +15,9 @@ const SEVERITIES = ["all", "critical", "high", "medium", "low", "informational"]
 
 export default function Findings() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const requestedFindingId = searchParams.get("finding");
+  const requestedScanId = searchParams.get("scan") ?? undefined;
   const [findings, setFindings] = useState<Finding[]>([]);
   const [severityFilter, setSeverityFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
@@ -38,13 +41,16 @@ export default function Findings() {
   useEffect(() => {
     let cancelled = false;
     const severity = severityFilter === "all" ? undefined : severityFilter;
-    listFindings(undefined, severity)
+    listFindings(requestedScanId, severity)
       .then((list) => {
         if (cancelled) return;
         setFindings(list);
-        setSelectedId((prev) =>
-          prev && list.some((f) => f.id === prev) ? prev : list[0]?.id ?? null,
-        );
+        setSelectedId((prev) => {
+          if (requestedFindingId && list.some((f) => f.id === requestedFindingId)) {
+            return requestedFindingId;
+          }
+          return prev && list.some((f) => f.id === prev) ? prev : list[0]?.id ?? null;
+        });
       })
       .catch((err) => {
         if (!cancelled) {
@@ -57,7 +63,7 @@ export default function Findings() {
     return () => {
       cancelled = true;
     };
-  }, [severityFilter]);
+  }, [severityFilter, requestedScanId, requestedFindingId]);
 
   const selectedFinding = useMemo(
     () => findings.find((f) => f.id === selectedId) ?? null,

@@ -1,7 +1,17 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+  type WheelEvent,
+} from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   cancelScan,
+  compareScans,
   createScan,
   getScan,
   listScanExecutions,
@@ -9,11 +19,21 @@ import {
 } from "../api/scans";
 import { listFindings } from "../api/findings";
 import { listProjects } from "../api/projects";
+import { listReports } from "../api/reports";
 import { listTargets } from "../api/targets";
 import { listAuthorizationRequests } from "../api/authorization";
-import type { AgentExecution, AuthorizationRequest, Finding, Scan, Target } from "../types";
+import type {
+  AgentExecution,
+  AuthorizationRequest,
+  Finding,
+  Report,
+  Scan,
+  ScanCompareResponse,
+  Target,
+} from "../types";
 import StatusBadge from "../components/common/StatusBadge";
 import ThemeToggle from "../components/common/ThemeToggle";
+import SlidingTabs from "../components/common/SlidingTabs";
 
 interface AgentNodeDef {
   id: string;
@@ -99,8 +119,11 @@ export default function Scans() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const requestedTargetId = searchParams.get("target");
+  const requestedScanId = searchParams.get("scan");
+  const requestedTab = searchParams.get("tab");
 
   const [scans, setScans] = useState<Scan[]>([]);
+  const [reports, setReports] = useState<Report[]>([]);
   const [targets, setTargets] = useState<Target[]>([]);
   const [requests, setRequests] = useState<AuthorizationRequest[]>([]);
 
@@ -118,6 +141,9 @@ export default function Scans() {
   const [scanFindings, setScanFindings] = useState<Finding[]>([]);
   const [scanExecutions, setScanExecutions] = useState<AgentExecution[]>([]);
 
+  const [activeTab, setActiveTab] = useState<"live" | "history">(
+    requestedTab === "history" ? "history" : "live",
+  );
   const [viewMode, setViewMode] = useState<"network" | "timeline">("network");
   const [highlightImportant, setHighlightImportant] = useState(false);
   const [flowPaused, setFlowPaused] = useState(false);
@@ -125,8 +151,22 @@ export default function Scans() {
   const [replayPct, setReplayPct] = useState(100);
   const [replaying, setReplaying] = useState(false);
   const [zoomLevel, setZoomLevel] = useState(1);
-  const [focusCenter, setFocusCenter] = useState<{ x: number; y: number } | null>(null);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isDragging, setIsDragging] = useState(false);
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<{
+    startX: number;
+    startY: number;
+    originPanX: number;
+    originPanY: number;
+  } | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
+
+  const [baselineScanId, setBaselineScanId] = useState<string | null>(null);
+  const [compareResult, setCompareResult] = useState<ScanCompareResponse | null>(null);
+  const [compareLoading, setCompareLoading] = useState(false);
+  const [compareError, setCompareError] = useState<string | null>(null);
+  const [showAllChanges, setShowAllChanges] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -134,13 +174,15 @@ export default function Scans() {
       listScans(),
       listProjects(),
       listAuthorizationRequests(),
+      listReports().catch(() => [] as Report[]),
     ])
-      .then(async ([scanList, projectList, requestList]) => {
+      .then(async ([scanList, projectList, requestList, reportList]) => {
         const targetLists = await Promise.all(
           projectList.map((p) => listTargets(p.id).catch(() => [] as Target[])),
         );
         if (cancelled) return;
         setScans(scanList);
+        setReports(reportList);
         setTargets(targetLists.flat());
         setRequests(requestList);
 
@@ -152,9 +194,12 @@ export default function Scans() {
           }
           return prev && approved.some((r) => r.id === prev) ? prev : approved[0]?.id ?? "";
         });
-        setSelectedScanId((prev) =>
-          prev && scanList.some((s) => s.id === prev) ? prev : scanList[0]?.id ?? null,
-        );
+        setSelectedScanId((prev) => {
+          if (requestedScanId && scanList.some((s) => s.id === requestedScanId)) {
+            return requestedScanId;
+          }
+          return prev && scanList.some((s) => s.id === prev) ? prev : scanList[0]?.id ?? null;
+        });
       })
       .catch((err) => {
         if (!cancelled) setError(errorMessage(err));
@@ -165,7 +210,7 @@ export default function Scans() {
     return () => {
       cancelled = true;
     };
-  }, [requestedTargetId]);
+  }, [requestedTargetId, requestedScanId]);
 
   useEffect(() => {
     if (!selectedScanId) return;
@@ -310,52 +355,152 @@ export default function Scans() {
     return map;
   }, [execByAgent, isSelectedScanLive, selectedScan?.status]);
 
+  const zoomTowardPoint = (nextZoomRaw: number, clientPx?: number, clientPy?: number) => {
+    const nextZoom = Math.max(0.4, Math.min(3, Number(nextZoomRaw.toFixed(3))));
+    const rect = canvasRef.current?.getBoundingClientRect();
+    const cx = clientPx ?? (rect ? rect.width / 2 : 415);
+    const cy = clientPy ?? (rect ? rect.height / 2 : 265);
+    setPan((prev) => {
+      const ratio = nextZoom / zoomLevel;
+      return {
+        x: cx - (cx - prev.x) * ratio,
+        y: cy - (cy - prev.y) * ratio,
+      };
+    });
+    setZoomLevel(nextZoom);
+  };
+
+  const focusNodeAtZoom = (nodeId: string, targetZoom: number) => {
+    const node = AGENT_GRAPH.find((n) => n.id === nodeId);
+    if (!node) return;
+    const clampedZoom = Math.max(0.4, Math.min(3, targetZoom));
+    const rect = canvasRef.current?.getBoundingClientRect();
+    const canvasW = rect?.width || 830;
+    const canvasH = rect?.height || (canvasW * 530) / 830;
+    const scaleX = canvasW / 830;
+    const scaleY = canvasH / 530;
+    const nodeCenterPxX = (node.x + NODE_W / 2) * scaleX;
+    const nodeCenterPxY = (node.y + NODE_H / 2) * scaleY;
+    setZoomLevel(clampedZoom);
+    setPan({
+      x: canvasW / 2 - nodeCenterPxX * clampedZoom,
+      y: canvasH / 2 - nodeCenterPxY * clampedZoom,
+    });
+  };
+
   const handleSelectAgent = (nodeId: string) => {
     const node = AGENT_GRAPH.find((n) => n.id === nodeId);
     if (!node) return;
     if (selectedAgentId === nodeId && zoomLevel > 1.05) {
-      // Clicking the already-focused agent zooms back out to full view
       setZoomLevel(1);
-      setFocusCenter(null);
+      setPan({ x: 0, y: 0 });
       return;
     }
     setSelectedAgentId(nodeId);
-    setZoomLevel((z) => Math.max(z, 1.38));
-    setFocusCenter({ x: node.x + NODE_W / 2, y: node.y + NODE_H / 2 });
+    focusNodeAtZoom(nodeId, Math.max(zoomLevel, 1.38));
   };
 
   const handleZoomIn = () => {
-    const node = AGENT_GRAPH.find((n) => n.id === selectedAgentId);
-    setZoomLevel((z) => Math.min(2.2, Number((z + 0.25).toFixed(2))));
-    if (!focusCenter && node) {
-      setFocusCenter({ x: node.x + NODE_W / 2, y: node.y + NODE_H / 2 });
-    }
+    zoomTowardPoint(zoomLevel * 1.25);
   };
 
   const handleZoomOut = () => {
-    setZoomLevel((z) => {
-      const next = Math.max(0.75, Number((z - 0.25).toFixed(2)));
-      if (next <= 1) setFocusCenter(null);
-      return next;
-    });
+    zoomTowardPoint(zoomLevel / 1.25);
   };
 
   const handleZoomReset = () => {
     setZoomLevel(1);
-    setFocusCenter(null);
+    setPan({ x: 0, y: 0 });
   };
 
-  const svgViewBox = useMemo(() => {
-    const baseW = 830;
-    const baseH = 530;
-    const w = baseW / zoomLevel;
-    const h = baseH / zoomLevel;
-    const cx = focusCenter ? focusCenter.x : baseW / 2;
-    const cy = focusCenter ? focusCenter.y : baseH / 2;
-    const x = Math.max(0, Math.min(baseW - w, cx - w / 2));
-    const y = Math.max(0, Math.min(baseH - h, cy - h / 2));
-    return `${x.toFixed(1)} ${y.toFixed(1)} ${w.toFixed(1)} ${h.toFixed(1)}`;
-  }, [zoomLevel, focusCenter]);
+  const handleFocusSelected = () => {
+    focusNodeAtZoom(selectedAgentId, 1.7);
+  };
+
+  const handleCanvasWheel = (e: WheelEvent<HTMLDivElement>) => {
+    if (!e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    const rect = canvasRef.current?.getBoundingClientRect();
+    const px = rect ? e.clientX - rect.left : undefined;
+    const py = rect ? e.clientY - rect.top : undefined;
+    const factor = e.deltaY < 0 ? 1.25 : 1 / 1.25;
+    zoomTowardPoint(zoomLevel * factor, px, py);
+  };
+
+  const handleCanvasMouseDown = (e: MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const targetEl = e.target as HTMLElement | null;
+    if (targetEl?.closest("button, input, select, a")) return;
+    dragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      originPanX: pan.x,
+      originPanY: pan.y,
+    };
+    setIsDragging(true);
+  };
+
+  const handleCanvasMouseMove = (e: MouseEvent<HTMLDivElement>) => {
+    if (!dragRef.current) return;
+    const dx = e.clientX - dragRef.current.startX;
+    const dy = e.clientY - dragRef.current.startY;
+    setPan({
+      x: dragRef.current.originPanX + dx,
+      y: dragRef.current.originPanY + dy,
+    });
+  };
+
+  const handleCanvasMouseUp = () => {
+    dragRef.current = null;
+    setIsDragging(false);
+  };
+
+  const handleCanvasKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const step = 40;
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      setPan((p) => ({ ...p, x: p.x + step }));
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      setPan((p) => ({ ...p, x: p.x - step }));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setPan((p) => ({ ...p, y: p.y + step }));
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setPan((p) => ({ ...p, y: p.y - step }));
+    }
+  };
+
+  const effectiveBaselineId = useMemo(() => {
+    if (baselineScanId && scans.some((s) => s.id === baselineScanId) && baselineScanId !== selectedScanId) {
+      return baselineScanId;
+    }
+    return scans.find((s) => s.id !== selectedScanId)?.id ?? null;
+  }, [baselineScanId, scans, selectedScanId]);
+
+  useEffect(() => {
+    if (activeTab !== "history" || !selectedScanId || !effectiveBaselineId) return;
+    let cancelled = false;
+    const run = async () => {
+      setCompareLoading(true);
+      setCompareError(null);
+      try {
+        const res = await compareScans(selectedScanId, effectiveBaselineId);
+        if (!cancelled) setCompareResult(res);
+      } catch (err) {
+        if (!cancelled) setCompareError(errorMessage(err));
+      } finally {
+        if (!cancelled) setCompareLoading(false);
+      }
+    };
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, selectedScanId, effectiveBaselineId]);
+
+  const svgViewBox = "0 0 830 530";
 
   const onStartScan = async (e: FormEvent) => {
     e.preventDefault();
@@ -539,6 +684,194 @@ export default function Scans() {
       {notice && <div className="notice" role="status">{notice}</div>}
       {error && <div className="error" role="alert">{error}</div>}
 
+      <SlidingTabs
+        tabs={[
+          { id: "live", label: "Live execution" },
+          { id: "history", label: "History and compare" },
+        ]}
+        active={activeTab}
+        onChange={setActiveTab}
+        style={{ marginBottom: 14, width: "fit-content" }}
+      />
+
+      {activeTab === "history" ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <div key={selectedNode.id} className="card finding-panel-enter">
+            <div className="card-title-row">
+              <h2>Previous scans and new scan</h2>
+              <span className="muted" style={{ fontSize: "0.82rem" }}>
+                Comparing baseline against {selectedScan ? selectedScan.id.slice(0, 8) : "—"}
+              </span>
+            </div>
+            {scans.length < 2 ? (
+              <div className="empty">Run at least two scans to compare findings over time.</div>
+            ) : (
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Scan</th>
+                      <th>Date</th>
+                      <th>Status</th>
+                      <th>Critical</th>
+                      <th>High</th>
+                      <th>Medium</th>
+                      <th>Low / info</th>
+                      <th>Total</th>
+                      <th>Compare</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {scans.map((s) => {
+                      const isCurrent = s.id === selectedScanId;
+                      const isBaseline = s.id === effectiveBaselineId;
+                      const rep = reports.find((r) => r.scan_id === s.id);
+                      const sev = rep?.severity_counts ?? {};
+                      const lowInfo = (sev.low ?? 0) + (sev.info ?? 0) + (sev.informational ?? 0);
+                      return (
+                        <tr key={s.id}>
+                          <td className="mono">{s.id.slice(0, 8)}</td>
+                          <td>{new Date(s.created_at).toLocaleDateString()}</td>
+                          <td><StatusBadge label={s.status} /></td>
+                          <td>{sev.critical ?? 0}</td>
+                          <td>{sev.high ?? 0}</td>
+                          <td>{sev.medium ?? 0}</td>
+                          <td>{lowInfo}</td>
+                          <td><strong>{rep?.findings_count ?? 0}</strong></td>
+                          <td>
+                            {isCurrent ? (
+                              <span className="pill">New scan</span>
+                            ) : isBaseline ? (
+                              <span className="pill" style={{ borderColor: "var(--brand-color)", color: "var(--brand-color)" }}>
+                                Selected
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                className="btn-ghost btn-sm"
+                                onClick={() => setBaselineScanId(s.id)}
+                              >
+                                Compare
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {compareError && <div className="error" role="alert">{compareError}</div>}
+
+          {compareLoading ? (
+            <div className="card"><div className="empty">Comparing scans...</div></div>
+          ) : compareResult && (
+            <>
+              <div className="grid3">
+                <div className="kpi-card">
+                  <span className="kpi-label">New</span>
+                  <span className="kpi-value kpi-value-critical">{compareResult.new_count}</span>
+                </div>
+                <div className="kpi-card">
+                  <span className="kpi-label">Fixed</span>
+                  <span className="kpi-value" style={{ color: "#22c55e" }}>{compareResult.fixed_count}</span>
+                </div>
+                <div className="kpi-card">
+                  <span className="kpi-label">Still open</span>
+                  <span className="kpi-value">{compareResult.still_open_count}</span>
+                </div>
+              </div>
+
+              <div className="grid-2-1">
+                <div className="card">
+                  <div className="card-title-row">
+                    <h2>What changed</h2>
+                    {compareResult.items.length > 8 && (
+                      <button
+                        type="button"
+                        className="btn-ghost btn-sm"
+                        onClick={() => setShowAllChanges((v) => !v)}
+                      >
+                        {showAllChanges ? "Show less" : `Show all (${compareResult.items.length})`}
+                      </button>
+                    )}
+                  </div>
+                  {compareResult.items.length === 0 ? (
+                    <div className="empty">No findings differences between the selected scans.</div>
+                  ) : (
+                    <div className="table-wrap">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Change</th>
+                            <th>Finding</th>
+                            <th>Severity</th>
+                            <th>Baseline</th>
+                            <th>New scan</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(showAllChanges ? compareResult.items : compareResult.items.slice(0, 8)).map((item, i) => (
+                            <tr key={`${item.title}-${i}`} className="compare-row-enter">
+                              <td>
+                                <StatusBadge
+                                  label={
+                                    item.change === "new"
+                                      ? "New"
+                                      : item.change === "fixed"
+                                        ? "Fixed"
+                                        : "Still open"
+                                  }
+                                />
+                              </td>
+                              <td>{item.title}</td>
+                              <td><StatusBadge label={item.severity} /></td>
+                              <td>{item.in_baseline ? "Present" : "—"}</td>
+                              <td>{item.in_current ? "Present" : "—"}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                <div className="card">
+                  <h2>Severity: before and now</h2>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 12 }}>
+                    {(["critical", "high", "medium", "low", "info"] as const).map((sev) => {
+                      const before = compareResult.severity_before?.[sev] ?? 0;
+                      const now = compareResult.severity_now?.[sev] ?? 0;
+                      const maxVal = Math.max(1, before, now);
+                      return (
+                        <div key={sev} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                          <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.82rem" }}>
+                            <span style={{ textTransform: "capitalize" }}>{sev}</span>
+                            <span className="mono muted">{before} &rarr; {now}</span>
+                          </div>
+                          <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                            <div style={{ height: 6, borderRadius: 3, background: "var(--panel-subtle)", overflow: "hidden" }}>
+                              <div className="compare-bar-fill" style={{ width: `${(before / maxVal) * 100}%`, height: "100%", background: "var(--muted)" }} />
+                            </div>
+                            <div style={{ height: 6, borderRadius: 3, background: "var(--panel-subtle)", overflow: "hidden" }}>
+                              <div className="compare-bar-fill" style={{ width: `${(now / maxVal) * 100}%`, height: "100%", background: SEV_COLOR[sev] ?? "var(--brand-color)" }} />
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      ) : (
+        <>
+
       <div className="grid5">
         <div className="kpi-card">
           <span className="kpi-label">Agents done</span>
@@ -567,56 +900,15 @@ export default function Scans() {
       <div className="grid-2-1">
         <div className="card">
           <div className="card-title-row">
-            <div className="tab-group">
-              <button
-                type="button"
-                className={`tab-btn${viewMode === "network" ? " active" : ""}`}
-                onClick={() => setViewMode("network")}
-              >
-                Network
-              </button>
-              <button
-                type="button"
-                className={`tab-btn${viewMode === "timeline" ? " active" : ""}`}
-                onClick={() => setViewMode("timeline")}
-              >
-                Timeline
-              </button>
-            </div>
+            <SlidingTabs
+              tabs={[
+                { id: "network", label: "Network" },
+                { id: "timeline", label: "Timeline" },
+              ]}
+              active={viewMode}
+              onChange={setViewMode}
+            />
             <div className="toolbar" style={{ flex: 1, justifyContent: "flex-end" }}>
-              {viewMode === "network" && (
-                <div className="toolbar" style={{ gap: 4, marginRight: 8 }}>
-                  <button
-                    type="button"
-                    className="btn-ghost btn-sm"
-                    onClick={handleZoomOut}
-                    title="Zoom out"
-                    aria-label="Zoom out"
-                  >
-                    &minus;
-                  </button>
-                  <span className="mono muted" style={{ minWidth: 42, textAlign: "center" }}>
-                    {Math.round(zoomLevel * 100)}%
-                  </span>
-                  <button
-                    type="button"
-                    className="btn-ghost btn-sm"
-                    onClick={handleZoomIn}
-                    title="Zoom in"
-                    aria-label="Zoom in"
-                  >
-                    +
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-ghost btn-sm"
-                    onClick={handleZoomReset}
-                    title="Reset zoom"
-                  >
-                    Fit
-                  </button>
-                </div>
-              )}
               <button
                 type="button"
                 className="btn-ghost btn-sm"
@@ -684,201 +976,263 @@ export default function Scans() {
 
           {viewMode === "network" ? (
             <>
-              <div className="network-canvas" style={{ padding: "8px 8px 12px" }}>
-                <svg
-                  viewBox={svgViewBox}
-                  style={{
-                    width: "100%",
-                    height: "auto",
-                    display: "block",
-                    transition: "all 0.28s ease-out",
-                  }}
-                >
-                  {/* Edges */}
-                  {AGENT_GRAPH.flatMap((node) =>
-                    node.parents.map((pid) => {
-                      const parent = AGENT_GRAPH.find((p) => p.id === pid);
-                      if (!parent) return null;
+              <div
+                ref={canvasRef}
+                tabIndex={0}
+                aria-label="Scan execution graph. Drag or use arrow keys to pan, Ctrl or Command plus scroll to zoom."
+                className="network-canvas"
+                style={{
+                  padding: "8px 8px 12px",
+                  cursor: isDragging ? "grabbing" : "grab",
+                  userSelect: "none",
+                }}
+                onWheel={handleCanvasWheel}
+                onMouseDown={handleCanvasMouseDown}
+                onMouseMove={handleCanvasMouseMove}
+                onMouseUp={handleCanvasMouseUp}
+                onMouseLeave={handleCanvasMouseUp}
+                onKeyDown={handleCanvasKeyDown}
+              >
+                <div style={{ overflow: "hidden", borderRadius: 4 }}>
+                  <div
+                    style={{
+                      transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoomLevel})`,
+                      transformOrigin: "0 0",
+                      transition: isDragging
+                        ? "none"
+                        : "transform 350ms cubic-bezier(0.25, 0.8, 0.25, 1)",
+                      willChange: "transform",
+                    }}
+                  >
+                    <svg
+                      viewBox={svgViewBox}
+                      style={{
+                        width: "100%",
+                        height: "auto",
+                        display: "block",
+                      }}
+                    >
+                      {/* Edges */}
+                      {AGENT_GRAPH.flatMap((node) =>
+                        node.parents.map((pid) => {
+                          const parent = AGENT_GRAPH.find((p) => p.id === pid);
+                          if (!parent) return null;
 
-                      const isVertical = parent.x === node.x;
-                      const x1 = isVertical ? parent.x + NODE_W / 2 : parent.x + NODE_W;
-                      const y1 = isVertical ? parent.y + NODE_H : parent.y + NODE_H / 2;
-                      const x2 = isVertical ? node.x + NODE_W / 2 : node.x;
-                      const y2 = isVertical ? node.y : node.y + NODE_H / 2;
+                          const nodeStatus = agentStatusMap.get(node.id) ?? "pending";
+                          const parentStatus = agentStatusMap.get(pid) ?? "pending";
+                          const nodeIdx = AGENT_GRAPH.findIndex((n) => n.id === node.id);
+                          const visibleByReplay = replayPct >= ((nodeIdx + 1) / AGENT_GRAPH.length) * 100;
+                          if (!visibleByReplay) return null;
+                          if (isSelectedScanLive && (parentStatus === "pending" || nodeStatus === "pending")) {
+                            return null;
+                          }
 
-                      const midX = (x1 + x2) / 2;
-                      const midY = (y1 + y2) / 2;
-                      const d = isVertical
-                        ? `M ${x1} ${y1} L ${x2} ${y2}`
-                        : `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`;
+                          const isVertical = parent.x === node.x;
+                          const x1 = isVertical ? parent.x + NODE_W / 2 : parent.x + NODE_W;
+                          const y1 = isVertical ? parent.y + NODE_H : parent.y + NODE_H / 2;
+                          const x2 = isVertical ? node.x + NODE_W / 2 : node.x;
+                          const y2 = isVertical ? node.y : node.y + NODE_H / 2;
 
-                      const onPath = activePath.has(node.id) && activePath.has(pid);
-                      const risk = agentRiskMap.get(node.id) ?? { count: 0, topSev: "none" };
-                      const dimmed =
-                        highlightImportant && risk.topSev !== "critical" && risk.topSev !== "high";
-                      const strokeColor = onPath
-                        ? "#f59e0b"
-                        : dimmed
-                          ? "rgba(148,163,184,0.2)"
-                          : SEV_COLOR[risk.topSev] ?? "#22c55e";
+                          const midX = (x1 + x2) / 2;
+                          const midY = (y1 + y2) / 2;
+                          const d = isVertical
+                            ? `M ${x1} ${y1} L ${x2} ${y2}`
+                            : `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`;
 
-                      const parentExec = execByAgent.get(pid);
-                      const metricNum = parentExec?.assets_discovered ?? 0;
-                      const badgeText = node.edgeLabel
-                        ? metricNum > 0
-                          ? `${metricNum} ${node.edgeLabel}`
-                          : node.edgeLabel
-                        : "";
+                          const onPath = activePath.has(node.id) && activePath.has(pid);
+                          const risk = agentRiskMap.get(node.id) ?? { count: 0, topSev: "none" };
+                          const dimmed =
+                            highlightImportant && risk.topSev !== "critical" && risk.topSev !== "high";
+                          const strokeColor = onPath
+                            ? "#f59e0b"
+                            : dimmed
+                              ? "rgba(148,163,184,0.2)"
+                              : SEV_COLOR[risk.topSev] ?? "#22c55e";
 
-                      return (
-                        <g
-                          key={`${pid}-${node.id}`}
-                          onClick={() => handleSelectAgent(node.id)}
-                          style={{ cursor: "pointer", opacity: dimmed ? 0.25 : 1 }}
-                        >
-                          <path
-                            d={d}
-                            fill="none"
-                            stroke={strokeColor}
-                            strokeWidth={onPath ? 2.8 : 1.5}
-                            strokeOpacity={0.35}
-                          />
-                          <path
-                            d={d}
-                            fill="none"
-                            stroke={strokeColor}
-                            strokeWidth={onPath ? 2.8 : 1.5}
-                            className={flowPaused ? "flow-edge-paused" : "flow-edge-animated"}
-                          />
-                          {badgeText && (
-                            <g transform={`translate(${midX}, ${midY})`}>
+                          const parentExec = execByAgent.get(pid);
+                          const metricNum = parentExec?.assets_discovered ?? 0;
+                          const badgeText = node.edgeLabel
+                            ? metricNum > 0
+                              ? `${metricNum} ${node.edgeLabel}`
+                              : node.edgeLabel
+                            : "";
+
+                          const dashClass = flowPaused
+                            ? "flow-edge-animated flow-edge-paused"
+                            : onPath
+                              ? "flow-edge-animated flow-edge-selected"
+                              : nodeStatus === "running"
+                                ? "flow-edge-animated flow-edge-running"
+                                : "flow-edge-animated";
+
+                          return (
+                            <g
+                              key={`${pid}-${node.id}`}
+                              onClick={() => handleSelectAgent(node.id)}
+                              className="edge-fade-enter"
+                              style={{ cursor: "pointer", opacity: dimmed ? 0.25 : 1 }}
+                            >
+                              <path
+                                d={d}
+                                fill="none"
+                                stroke={strokeColor}
+                                strokeWidth={onPath ? 2.8 : 1.5}
+                                strokeOpacity={0.35}
+                                className="edge-path-transition"
+                              />
+                              <path
+                                d={d}
+                                fill="none"
+                                stroke={strokeColor}
+                                strokeWidth={onPath ? 2.8 : 1.5}
+                                className={`edge-path-transition ${dashClass}`}
+                              />
+                              {badgeText && (
+                                <g transform={`translate(${midX}, ${midY})`} className="edge-label-enter">
+                                  <rect
+                                    x={-32}
+                                    y={-10}
+                                    width={64}
+                                    height={20}
+                                    rx={4}
+                                    fill="var(--panel-subtle)"
+                                    stroke="var(--line)"
+                                    strokeWidth={1}
+                                  />
+                                  <text
+                                    textAnchor="middle"
+                                    dy="3.5"
+                                    fontSize="9.5"
+                                    fill="var(--text-secondary)"
+                                  >
+                                    {badgeText}
+                                  </text>
+                                </g>
+                              )}
+                            </g>
+                          );
+                        }),
+                      )}
+
+                      {/* Rectangular Agent Nodes */}
+                      {AGENT_GRAPH.map((node, idx) => {
+                        const risk = agentRiskMap.get(node.id) ?? { count: 0, topSev: "none" };
+                        const liveStatus = agentStatusMap.get(node.id) ?? "pending";
+                        const isSelected = selectedAgentId === node.id;
+                        const visibleByReplay = replayPct >= ((idx + 1) / AGENT_GRAPH.length) * 100;
+                        if (!visibleByReplay) return null;
+                        if (isSelectedScanLive && liveStatus === "pending") return null;
+
+                        const dimmed =
+                          highlightImportant && risk.topSev !== "critical" && risk.topSev !== "high";
+                        const accentColor =
+                          liveStatus === "running"
+                            ? "#38bdf8"
+                            : liveStatus === "failed"
+                              ? "#f87171"
+                              : SEV_COLOR[risk.topSev] ?? "#22c55e";
+                        const findingLabel =
+                          liveStatus === "running"
+                            ? "Scanning..."
+                            : liveStatus === "failed"
+                              ? "Failed"
+                              : risk.count === 0
+                                ? "No findings"
+                                : risk.count === 1
+                                  ? "1 finding"
+                                  : `${risk.count} findings`;
+
+                        return (
+                          <g
+                            key={node.id}
+                            transform={`translate(${node.x}, ${node.y})`}
+                            onClick={() => handleSelectAgent(node.id)}
+                            style={{
+                              cursor: "pointer",
+                              opacity: dimmed ? 0.25 : 1,
+                              transition: "opacity 350ms ease",
+                            }}
+                          >
+                            <g
+                              className={`agent-node-enter${liveStatus === "running" ? " agent-running-pulse" : ""}`}
+                              style={{ transformOrigin: `${NODE_W / 2}px ${NODE_H / 2}px` }}
+                            >
                               <rect
-                                x={-32}
-                                y={-10}
-                                width={64}
-                                height={20}
-                                rx={4}
+                                width={NODE_W}
+                                height={NODE_H}
+                                rx={6}
+                                fill="var(--panel)"
+                                stroke={
+                                  isSelected
+                                    ? "#f59e0b"
+                                    : liveStatus === "running"
+                                      ? "#38bdf8"
+                                      : "var(--line)"
+                                }
+                                strokeWidth={isSelected || liveStatus === "running" ? 2 : 1}
+                                className="agent-node-surface"
+                                style={{
+                                  filter: isSelected
+                                    ? "drop-shadow(0 0 8px rgba(245, 158, 11, 0.45))"
+                                    : liveStatus === "running"
+                                      ? "drop-shadow(0 0 8px rgba(56, 189, 248, 0.45))"
+                                      : "none",
+                                }}
+                              />
+                              <rect
+                                x={0}
+                                y={0}
+                                width={4}
+                                height={NODE_H}
+                                rx={2}
+                                fill={accentColor}
+                                className="agent-node-surface"
+                              />
+                              <rect
+                                x={10}
+                                y={11}
+                                width={24}
+                                height={16}
+                                rx={3}
                                 fill="var(--panel-subtle)"
                                 stroke="var(--line)"
-                                strokeWidth={1}
+                                strokeWidth={0.75}
                               />
                               <text
+                                x={22}
+                                y={22}
                                 textAnchor="middle"
-                                dy="3.5"
-                                fontSize="9.5"
-                                fill="var(--text-secondary)"
+                                fontSize="8.5"
+                                fontWeight="700"
+                                fill={accentColor}
+                                className="agent-node-surface"
                               >
-                                {badgeText}
+                                {node.id}
+                              </text>
+                              <text
+                                x={40}
+                                y={19}
+                                fontSize="11"
+                                fontWeight="600"
+                                fill="var(--text)"
+                              >
+                                {node.shortName}
+                              </text>
+                              <text
+                                x={40}
+                                y={33}
+                                fontSize="9.5"
+                                fill="var(--muted)"
+                              >
+                                {findingLabel}
                               </text>
                             </g>
-                          )}
-                        </g>
-                      );
-                    }),
-                  )}
-
-                  {/* Rectangular Agent Nodes */}
-                  {AGENT_GRAPH.map((node, idx) => {
-                    const risk = agentRiskMap.get(node.id) ?? { count: 0, topSev: "none" };
-                    const liveStatus = agentStatusMap.get(node.id) ?? "pending";
-                    const isSelected = selectedAgentId === node.id;
-                    const visibleByReplay = replayPct >= ((idx + 1) / AGENT_GRAPH.length) * 100;
-                    const dimmed =
-                      !visibleByReplay ||
-                      (highlightImportant && risk.topSev !== "critical" && risk.topSev !== "high");
-                    const accentColor =
-                      liveStatus === "running"
-                        ? "#38bdf8"
-                        : liveStatus === "failed"
-                          ? "#f87171"
-                          : SEV_COLOR[risk.topSev] ?? "#22c55e";
-                    const findingLabel =
-                      liveStatus === "running"
-                        ? "Scanning..."
-                        : liveStatus === "failed"
-                          ? "Failed"
-                          : liveStatus === "pending" && isSelectedScanLive
-                            ? "Waiting..."
-                            : risk.count === 0
-                              ? "No findings"
-                              : risk.count === 1
-                                ? "1 finding"
-                                : `${risk.count} findings`;
-
-                    return (
-                      <g
-                        key={node.id}
-                        transform={`translate(${node.x}, ${node.y})`}
-                        onClick={() => handleSelectAgent(node.id)}
-                        className={liveStatus === "running" ? "agent-running-pulse" : undefined}
-                        style={{
-                          cursor: "pointer",
-                          opacity: dimmed ? 0.25 : liveStatus === "pending" && isSelectedScanLive ? 0.6 : 1,
-                        }}
-                      >
-                        <rect
-                          width={NODE_W}
-                          height={NODE_H}
-                          rx={6}
-                          fill="var(--panel)"
-                          stroke={
-                            isSelected
-                              ? "#f59e0b"
-                              : liveStatus === "running"
-                                ? "#38bdf8"
-                                : "var(--line)"
-                          }
-                          strokeWidth={isSelected || liveStatus === "running" ? 2 : 1}
-                        />
-                        <rect
-                          x={0}
-                          y={0}
-                          width={4}
-                          height={NODE_H}
-                          rx={2}
-                          fill={accentColor}
-                        />
-                        <rect
-                          x={10}
-                          y={11}
-                          width={24}
-                          height={16}
-                          rx={3}
-                          fill="var(--panel-subtle)"
-                          stroke="var(--line)"
-                          strokeWidth={0.75}
-                        />
-                        <text
-                          x={22}
-                          y={22}
-                          textAnchor="middle"
-                          fontSize="8.5"
-                          fontWeight="700"
-                          fill={accentColor}
-                        >
-                          {node.id}
-                        </text>
-                        <text
-                          x={40}
-                          y={19}
-                          fontSize="11"
-                          fontWeight="600"
-                          fill="var(--text)"
-                        >
-                          {node.shortName}
-                        </text>
-                        <text
-                          x={40}
-                          y={33}
-                          fontSize="9.5"
-                          fill="var(--muted)"
-                        >
-                          {findingLabel}
-                        </text>
-                      </g>
-                    );
-                  })}
-                </svg>
+                          </g>
+                        );
+                      })}
+                    </svg>
+                  </div>
+                </div>
 
                 <div
                   style={{
@@ -896,15 +1250,54 @@ export default function Scans() {
                     <span><span className="legend-dot" style={{ background: "#facc15", borderRadius: 2 }} /> Medium</span>
                     <span><span className="legend-dot" style={{ background: "#60a5fa", borderRadius: 2 }} /> Low or info</span>
                     <span><span className="legend-dot" style={{ background: "#22c55e", borderRadius: 2 }} /> No findings</span>
-                    <span className="muted">Select an agent or a flow line.</span>
+                    <span className="muted">Drag to move &middot; Ctrl or &#8984; + scroll to zoom</span>
                   </div>
-                  <button
-                    type="button"
-                    className="btn-ghost btn-sm"
-                    onClick={() => setFlowPaused((p) => !p)}
-                  >
-                    {flowPaused ? "Resume flow" : "Pause flow"}
-                  </button>
+                  <div className="toolbar" style={{ gap: 6 }}>
+                    <button
+                      type="button"
+                      className="btn-ghost btn-sm"
+                      onClick={() => setFlowPaused((p) => !p)}
+                    >
+                      {flowPaused ? "Resume flow" : "Pause flow"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-ghost btn-sm"
+                      onClick={handleZoomOut}
+                      title="Zoom out"
+                      aria-label="Zoom out"
+                    >
+                      &minus;
+                    </button>
+                    <span className="mono muted" style={{ minWidth: 42, textAlign: "center" }}>
+                      {Math.round(zoomLevel * 100)}%
+                    </span>
+                    <button
+                      type="button"
+                      className="btn-ghost btn-sm"
+                      onClick={handleZoomIn}
+                      title="Zoom in"
+                      aria-label="Zoom in"
+                    >
+                      +
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-ghost btn-sm"
+                      onClick={handleZoomReset}
+                      title="Reset zoom"
+                    >
+                      Fit
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-ghost btn-sm"
+                      onClick={handleFocusSelected}
+                      title="Focus selected agent"
+                    >
+                      Focus selected
+                    </button>
+                  </div>
                 </div>
               </div>
             </>
@@ -958,7 +1351,7 @@ export default function Scans() {
         </div>
 
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          <div className="card">
+          <div key={selectedNode.id} className="card finding-panel-enter">
             <div className="card-title-row">
               <h2>{selectedNode.id} {selectedNode.fullName}</h2>
               <span className="muted mono">
@@ -1004,7 +1397,9 @@ export default function Scans() {
             <button
               type="button"
               className="btn-ghost btn-block"
-              onClick={() => navigate("/findings")}
+              onClick={() =>
+                navigate(selectedScan ? `/findings?scan=${selectedScan.id}` : "/findings")
+              }
             >
               Open in findings
             </button>
@@ -1021,7 +1416,13 @@ export default function Scans() {
                 {importantFinds.map((f) => (
                   <div
                     key={f.id}
-                    onClick={() => navigate("/findings")}
+                    onClick={() =>
+                      navigate(
+                        selectedScan
+                          ? `/findings?finding=${f.id}&scan=${selectedScan.id}`
+                          : `/findings?finding=${f.id}`,
+                      )
+                    }
                     style={{
                       display: "flex",
                       alignItems: "center",
@@ -1052,6 +1453,8 @@ export default function Scans() {
           </div>
         </div>
       </div>
+        </>
+      )}
     </>
   );
 }

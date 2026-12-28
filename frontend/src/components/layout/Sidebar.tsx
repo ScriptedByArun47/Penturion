@@ -9,6 +9,7 @@ const items = [
   { to: "/targets", label: "TARGETS" },
   { to: "/authorization", label: "AUTHORIZATION" },
   { to: "/scans", label: "SCANS" },
+  { to: "/coverage", label: "COVERAGE MAP" },
   { to: "/findings", label: "ALL FINDINGS" },
   { to: "/reports", label: "REPORTS" },
   { to: "/settings", label: "SETTINGS" },

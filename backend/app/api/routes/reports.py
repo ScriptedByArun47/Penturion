@@ -87,6 +87,7 @@ def download_report(
     include_summary: bool = Query(default=True),
     include_scope: bool = Query(default=True),
     include_evidence: bool = Query(default=True),
+    only_in_report: bool = Query(default=False),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -108,13 +109,14 @@ def download_report(
         )
 
     scan, target, project = row
-    findings = list(
-        db.scalars(
-            select(Finding)
-            .where(Finding.scan_id == scan.id)
-            .order_by(Finding.created_at.asc())
-        ).all()
+    statement = (
+        select(Finding)
+        .where(Finding.scan_id == scan.id)
+        .order_by(Finding.created_at.asc())
     )
+    if only_in_report:
+        statement = statement.where(Finding.in_report.is_(True))
+    findings = list(db.scalars(statement).all())
 
     if format == "pdf":
         auth_req = db.scalars(

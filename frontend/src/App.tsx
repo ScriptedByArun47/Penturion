@@ -11,6 +11,7 @@ const Projects = lazy(() => import("./pages/Projects"));
 const Targets = lazy(() => import("./pages/Targets"));
 const Authorization = lazy(() => import("./pages/Authorization"));
 const Scans = lazy(() => import("./pages/Scans"));
+const CoverageMap = lazy(() => import("./pages/CoverageMap"));
 const Findings = lazy(() => import("./pages/Findings"));
 const Reports = lazy(() => import("./pages/Reports"));
 const Settings = lazy(() => import("./pages/Settings"));
@@ -37,6 +38,7 @@ export default function App() {
               <Route path="targets" element={<Targets />} />
               <Route path="authorization" element={<Authorization />} />
               <Route path="scans" element={<Scans />} />
+              <Route path="coverage" element={<CoverageMap />} />
               <Route path="findings" element={<Findings />} />
               <Route path="reports" element={<Reports />} />
               <Route path="settings" element={<Settings />} />

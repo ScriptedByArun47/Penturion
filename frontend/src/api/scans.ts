@@ -1,5 +1,11 @@
 import { apiRequest } from "./client";
-import type { AgentExecution, Scan, ScanCreate } from "../types";
+import type {
+  AgentExecution,
+  Scan,
+  ScanCompareResponse,
+  ScanCoverageResponse,
+  ScanCreate,
+} from "../types";
 
 export const USE_MOCK = import.meta.env.VITE_USE_MOCK === "true";
 
@@ -77,4 +83,59 @@ export async function cancelScan(id: string): Promise<Scan> {
 export async function listScanExecutions(id: string): Promise<AgentExecution[]> {
   if (USE_MOCK) return [];
   return apiRequest<AgentExecution[]>(`/scans/${id}/executions`);
+}
+
+export async function compareScans(
+  scanId: string,
+  baselineScanId: string,
+): Promise<ScanCompareResponse> {
+  if (USE_MOCK) {
+    return {
+      baseline_scan_id: baselineScanId,
+      current_scan_id: scanId,
+      new_count: 1,
+      fixed_count: 0,
+      still_open_count: 1,
+      severity_before: { critical: 0, high: 1, medium: 0, low: 0, informational: 0 },
+      severity_now: { critical: 1, high: 1, medium: 0, low: 0, informational: 0 },
+      items: [
+        {
+          change: "new",
+          title: "Missing Content-Security-Policy header",
+          severity: "low",
+          scanner_name: "A11",
+          in_baseline: false,
+          in_current: true,
+        },
+      ],
+    };
+  }
+  return apiRequest<ScanCompareResponse>(
+    `/scans/${encodeURIComponent(scanId)}/compare?baseline_scan_id=${encodeURIComponent(baselineScanId)}`,
+  );
+}
+
+export async function getScanCoverage(scanId: string): Promise<ScanCoverageResponse> {
+  if (USE_MOCK) {
+    return {
+      scan_id: scanId,
+      target: "demo.example.com",
+      hosts: ["demo.example.com"],
+      agents: ["A01", "A02", "A03", "A11"],
+      completed_pct: 100,
+      failed_count: 0,
+      skipped_count: 0,
+      cells: [
+        {
+          agent_id: "A11",
+          agent_name: "Security Headers Analysis",
+          host: "demo.example.com",
+          status: "findings",
+          findings_count: 1,
+        },
+      ],
+      not_covered: ["Login and session handling (unauthenticated scan)"],
+    };
+  }
+  return apiRequest<ScanCoverageResponse>(`/scans/${encodeURIComponent(scanId)}/coverage`);
 }

@@ -147,3 +147,10 @@ def test_finding_triage_and_retest_queues_verification_scan(auth_client, target_
     scans_res = auth_client.get("/api/v1/scans")
     assert scans_res.status_code == 200
     assert any(s["id"] == body["retest_scan_id"] for s in scans_res.json())
+
+    # Only findings marked in_report=True should appear when only_in_report=true
+    dl_in_report = auth_client.get(
+        f"/api/v1/reports/{body['finding']['scan_id']}/download?format=json&only_in_report=true"
+    )
+    assert dl_in_report.status_code == 200
+    assert len(dl_in_report.json()["findings"]) == 1

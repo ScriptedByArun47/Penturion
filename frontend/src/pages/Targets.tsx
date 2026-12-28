@@ -338,11 +338,28 @@ export default function Targets() {
               <div className="code-box" style={{ marginBottom: 12 }}>
                 {selectedAuth?.requested_scope || selectedTarget.notes || selectedTarget.value}
               </div>
-              <p className="muted" style={{ margin: 0 }}>
+              <p className="muted" style={{ margin: "0 0 14px" }}>
                 {selectedAuth?.expires_at
                   ? `Permission ends ${selectedAuth.expires_at.slice(0, 10)}`
                   : `Authorization status: ${selectedTarget.authorization_status}`}
               </p>
+              {selectedTarget.authorization_status === "approved" ? (
+                <button
+                  type="button"
+                  className="btn-primary btn-block"
+                  onClick={() => navigate(`/scans?target=${selectedTarget.id}`)}
+                >
+                  Start scan
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn-ghost btn-block"
+                  onClick={() => navigate(`/authorization?target=${selectedTarget.id}`)}
+                >
+                  Request authorization
+                </button>
+              )}
             </>
           )}
         </div>

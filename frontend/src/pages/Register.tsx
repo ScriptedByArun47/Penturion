@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { Link, Navigate, useNavigate } from "react-router-dom";
 import { register as registerRequest } from "../api/auth";
 import { useAuth } from "../auth/AuthContext";
+import ThemeToggle from "../components/common/ThemeToggle";
 
 const MIN_PASSWORD = 12; // matches the backend rule
 
@@ -45,13 +46,17 @@ export default function Register() {
   return (
     <div className="auth-wrap">
       <form className="card auth-card" onSubmit={onSubmit}>
-        <div className="brand">Penturion</div>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+          <div className="brand" style={{ marginBottom: 0 }}>PENTURION</div>
+          <ThemeToggle />
+        </div>
         <p className="muted">Create an account</p>
 
         <label className="field">
           <span>Email</span>
           <input
             type="email"
+            placeholder="you@company.com"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             autoComplete="username"
@@ -89,6 +94,9 @@ export default function Register() {
 
         <p className="muted">
           Already have an account? <Link to="/login">Sign in</Link>
+        </p>
+        <p className="muted" style={{ fontSize: "0.78rem", marginTop: 4 }}>
+          Test only systems you have written permission to assess.
         </p>
       </form>
     </div>

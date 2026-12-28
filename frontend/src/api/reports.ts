@@ -51,6 +51,9 @@ export async function downloadReport(
   if (options.include_evidence !== undefined) {
     params.set("include_evidence", String(options.include_evidence));
   }
+  if (options.only_in_report !== undefined) {
+    params.set("only_in_report", String(options.only_in_report));
+  }
 
   const token = tokenStore.get();
   const response = await fetch(

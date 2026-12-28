@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
+import ThemeToggle from "../components/common/ThemeToggle";
 
 export default function Login() {
   const { user, login } = useAuth();
@@ -32,13 +33,17 @@ export default function Login() {
   return (
     <div className="auth-wrap">
       <form className="card auth-card" onSubmit={onSubmit}>
-        <div className="brand">Penturion</div>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+          <div className="brand" style={{ marginBottom: 0 }}>PENTURION</div>
+          <ThemeToggle />
+        </div>
         <p className="muted">Sign in to continue</p>
 
         <label className="field">
           <span>Email</span>
           <input
             type="email"
+            placeholder="you@company.com"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             autoComplete="username"
@@ -65,6 +70,9 @@ export default function Login() {
 
         <p className="muted">
           No account? <Link to="/register">Create one</Link>
+        </p>
+        <p className="muted" style={{ fontSize: "0.78rem", marginTop: 4 }}>
+          Test only systems you have written permission to assess.
         </p>
       </form>
     </div>
