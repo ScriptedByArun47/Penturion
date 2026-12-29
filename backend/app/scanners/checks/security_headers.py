@@ -20,6 +20,7 @@ from app.scanners.transport.pinned_http import create_pinned_client
 _MIN_HSTS_MAX_AGE = 15552000  # 180 days
 _HSTS_MAX_AGE_RE = re.compile(r"max-age\s*=\s*(\d+)", re.IGNORECASE)
 _UNTRUSTED_CORS_ORIGIN = "https://penturion-cors-check.invalid"
+_HOST_HEADER_CANARY = "penturion-host.invalid"
 
 _EXTRA_SECURITY_HEADERS: dict[str, tuple[str, str, str]] = {
     "x-frame-options": (
@@ -199,6 +200,76 @@ class SecurityHeadersAgent:
             client.close()
         return findings
 
+    def _check_host_header_injection(
+        self,
+        origin_urls: list[tuple[str, str]],
+        context: AgentExecutionContext,
+    ) -> list[ScanFinding]:
+        if not origin_urls:
+            return []
+
+        per_request_timeout = min(10.0, float(context.timeout_seconds))
+        factory = self._client_factory or (
+            lambda timeout: create_pinned_client(timeout=timeout)
+        )
+        findings: list[ScanFinding] = []
+        client = factory(per_request_timeout)
+        try:
+            for origin, url in origin_urls:
+                if context.cancel_event.is_set():
+                    raise AgentExecutionCancelled("Host header analysis was cancelled.")
+                hostname = urlsplit(url).hostname or ""
+                if not context.request_limiter.acquire(hostname, timeout=per_request_timeout):
+                    continue
+                try:
+                    resp = client.get(
+                        url,
+                        headers={"X-Forwarded-Host": _HOST_HEADER_CANARY},
+                        follow_redirects=False,
+                    )
+                except httpx.HTTPError:
+                    continue
+                finally:
+                    context.request_limiter.release(hostname)
+
+                loc = resp.headers.get("location", "")
+                body = resp.text or ""
+                reflected_in = (
+                    "location"
+                    if _HOST_HEADER_CANARY in loc
+                    else "body"
+                    if _HOST_HEADER_CANARY in body
+                    else None
+                )
+                if reflected_in is not None:
+                    findings.append(
+                        ScanFinding(
+                            title="Host header / X-Forwarded-Host reflection detected",
+                            severity="medium",
+                            description=(
+                                f"The server reflected an untrusted X-Forwarded-Host header "
+                                f"in the HTTP {reflected_in}, indicating potential cache poisoning or link-hijacking risk."
+                            ),
+                            evidence={
+                                "url": url,
+                                "origin": origin,
+                                "header": "X-Forwarded-Host",
+                                "canary": _HOST_HEADER_CANARY,
+                                "reflected_in": reflected_in,
+                                "http_status": resp.status_code,
+                                "confidence": "high",
+                                "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
+                            },
+                            remediation=(
+                                "Ignore untrusted X-Forwarded-Host headers or validate Host and "
+                                "forwarded-host values against an explicit allowlist."
+                            ),
+                        )
+                    )
+        finally:
+            client.close()
+        return findings
+
     def execute(self, context: AgentExecutionContext) -> AgentResult:
         try:
             responses = request_urls(
@@ -300,6 +371,7 @@ class SecurityHeadersAgent:
                         findings.append(weak_hsts)
 
             findings.extend(self._check_cors(cors_targets, context))
+            findings.extend(self._check_host_header_injection(cors_targets, context))
 
             return AgentResult(
                 agent_id=self.agent_id,

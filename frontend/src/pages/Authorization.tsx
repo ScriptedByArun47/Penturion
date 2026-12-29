@@ -27,6 +27,8 @@ export default function Authorization() {
   const { user, isReviewer } = useAuth();
   const [searchParams] = useSearchParams();
   const requestedTargetId = searchParams.get("target");
+  const requestedRequestId = searchParams.get("request");
+  const [filterMode, setFilterMode] = useState<"all" | "pending">("all");
 
   const [targets, setTargets] = useState<Target[]>([]);
   const [requests, setRequests] = useState<AuthorizationRequest[]>([]);
@@ -55,6 +57,9 @@ export default function Authorization() {
       setRequests(requestList);
       setTargetId((prev) => prev || requestedTargetId || allTargets[0]?.id || "");
       setSelectedId((prev) => {
+        if (requestedRequestId && requestList.some((r) => r.id === requestedRequestId)) {
+          return requestedRequestId;
+        }
         if (prev && requestList.some((r) => r.id === prev)) return prev;
         if (requestedTargetId) {
           const match = requestList.find((r) => r.target_id === requestedTargetId);
@@ -63,7 +68,7 @@ export default function Authorization() {
         return requestList.find((r) => r.status === "pending")?.id ?? requestList[0]?.id ?? null;
       });
     },
-    [requestedTargetId],
+    [requestedTargetId, requestedRequestId],
   );
 
   const load = useCallback(async () => {
@@ -231,7 +236,27 @@ export default function Authorization() {
 
       <div className="grid-2-1">
         <div className="card">
-          <h2>Requests</h2>
+          <div className="card-title-row">
+            <h2>Requests</h2>
+            {isReviewer && (
+              <div className="toolbar" style={{ gap: 6 }}>
+                <button
+                  type="button"
+                  className={filterMode === "all" ? "btn-primary btn-sm" : "btn-ghost btn-sm"}
+                  onClick={() => setFilterMode("all")}
+                >
+                  All ({requests.length})
+                </button>
+                <button
+                  type="button"
+                  className={filterMode === "pending" ? "btn-primary btn-sm" : "btn-ghost btn-sm"}
+                  onClick={() => setFilterMode("pending")}
+                >
+                  Pending review ({pendingCount})
+                </button>
+              </div>
+            )}
+          </div>
           {requests.length === 0 ? (
             <div className="empty">No authorization requests yet.</div>
           ) : (
@@ -240,6 +265,7 @@ export default function Authorization() {
                 <thead>
                   <tr>
                     <th>Target</th>
+                    <th>Requester</th>
                     <th>Status</th>
                     <th>Evidence</th>
                     <th>Requested</th>
@@ -247,8 +273,12 @@ export default function Authorization() {
                   </tr>
                 </thead>
                 <tbody>
-                  {requests.map((r) => {
-                    const targetVal = targetById.get(r.target_id)?.value ?? r.target_id;
+                  {(filterMode === "pending"
+                    ? requests.filter((r) => r.status === "pending")
+                    : requests
+                  ).map((r) => {
+                    const targetVal =
+                      r.target_value ?? targetById.get(r.target_id)?.value ?? r.target_id;
                     return (
                       <tr
                         key={r.id}
@@ -257,6 +287,7 @@ export default function Authorization() {
                         style={{ cursor: "pointer" }}
                       >
                         <td><strong>{targetVal}</strong></td>
+                        <td className="muted">{r.requested_by}</td>
                         <td><StatusBadge label={r.status} /></td>
                         <td className="muted">{r.evidence_reference}</td>
                         <td className="muted mono">{r.created_at.slice(0, 10)}</td>
@@ -271,49 +302,53 @@ export default function Authorization() {
             </div>
           )}
 
-          <h2 style={{ marginTop: 8 }}>New request</h2>
-          {targets.length === 0 ? (
-            <div className="empty">Add a target first to request authorization.</div>
-          ) : (
-            <form onSubmit={onCreate} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <div className="grid3">
-                <select value={targetId} onChange={(e) => setTargetId(e.target.value)} aria-label="Target">
-                  {targets.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.value}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  value={evidence}
-                  onChange={(e) => setEvidence(e.target.value)}
-                  placeholder="Evidence file or ID (e.g. signed-scope.pdf)"
-                  maxLength={500}
-                  required
-                />
-                <input
-                  value={scope}
-                  onChange={(e) => setScope(e.target.value)}
-                  placeholder="Scope (e.g. example.com/*)"
-                  maxLength={10000}
-                  required
-                />
-              </div>
-              <div className="toolbar">
-                <input
-                  type="file"
-                  aria-label="Attach evidence file name"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) setEvidence(file.name);
-                  }}
-                  style={{ fontSize: "0.78rem", padding: "5px 8px" }}
-                />
-                <button type="submit" disabled={submitting}>
-                  {submitting ? "Submitting..." : "Request authorization"}
-                </button>
-              </div>
-            </form>
+          {user?.role !== "reviewer" && (
+            <>
+              <h2 style={{ marginTop: 8 }}>New request</h2>
+              {targets.length === 0 ? (
+                <div className="empty">Add a target first to request authorization.</div>
+              ) : (
+                <form onSubmit={onCreate} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                  <div className="grid3">
+                    <select value={targetId} onChange={(e) => setTargetId(e.target.value)} aria-label="Target">
+                      {targets.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.value}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      value={evidence}
+                      onChange={(e) => setEvidence(e.target.value)}
+                      placeholder="Evidence file or ID (e.g. signed-scope.pdf)"
+                      maxLength={500}
+                      required
+                    />
+                    <input
+                      value={scope}
+                      onChange={(e) => setScope(e.target.value)}
+                      placeholder="Scope (e.g. example.com/*)"
+                      maxLength={10000}
+                      required
+                    />
+                  </div>
+                  <div className="toolbar">
+                    <input
+                      type="file"
+                      aria-label="Attach evidence file name"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) setEvidence(file.name);
+                      }}
+                      style={{ fontSize: "0.78rem", padding: "5px 8px" }}
+                    />
+                    <button type="submit" disabled={submitting}>
+                      {submitting ? "Submitting..." : "Request authorization"}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </>
           )}
         </div>
 
@@ -321,7 +356,9 @@ export default function Authorization() {
           <h2>
             Review:{" "}
             {selectedRequest
-              ? targetById.get(selectedRequest.target_id)?.value ?? selectedRequest.target_id
+              ? selectedRequest.target_value ??
+                targetById.get(selectedRequest.target_id)?.value ??
+                selectedRequest.target_id
               : "—"}
           </h2>
 
@@ -330,7 +367,8 @@ export default function Authorization() {
           ) : (
             <>
               <div className="muted" style={{ marginBottom: 10 }}>
-                Status: <StatusBadge label={selectedRequest.status} /> · Scope:{" "}
+                Status: <StatusBadge label={selectedRequest.status} /> &middot; Requester:{" "}
+                <span className="mono">{selectedRequest.requested_by}</span> &middot; Scope:{" "}
                 <span className="mono">{selectedRequest.requested_scope}</span>
               </div>
 

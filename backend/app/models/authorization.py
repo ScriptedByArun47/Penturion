@@ -91,3 +91,11 @@ class AuthorizationRequest(Base):
     
 
     target: Mapped["Target"] = relationship()
+
+    @property
+    def target_value(self) -> str | None:
+        return self.target.value if self.target is not None else None
+
+    @property
+    def target_type(self) -> str | None:
+        return self.target.target_type if self.target is not None else None

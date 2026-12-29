@@ -13,10 +13,11 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from app.scanners.agent_context import AgentExecutionContext
+from app.scanners.agent_context import AgentExecutionContext, AssetCandidate
 from app.scanners.agent_result import AgentResult
 from app.scanners.base import ScanFinding
-from app.scanners.checks._http_helper import collect_target_urls
+from app.scanners.checks._api_discovery import discover_api_surfaces
+from app.scanners.checks._http_helper import collect_target_urls, format_http_exchange
 from app.scanners.executor import AgentExecutionCancelled
 from app.scanners.scope import ScopeValidationError, validate_target_in_scope
 from app.scanners.transport.pinned_http import create_pinned_client
@@ -167,11 +168,13 @@ class SensitiveFileDiscoveryAgent:
         self,
         client_factory: Callable[[float], httpx.Client] | None = None,
         sensitive_paths: tuple[SensitivePathSpec, ...] = SENSITIVE_PATHS,
+        enable_api_discovery: bool = True,
     ) -> None:
         self._client_factory = client_factory or (
             lambda timeout: create_pinned_client(timeout=timeout)
         )
         self._sensitive_paths = sensitive_paths
+        self._enable_api_discovery = enable_api_discovery
 
     def _baseline_soft404(
         self,
@@ -244,11 +247,14 @@ class SensitiveFileDiscoveryAgent:
 
             client = self._client_factory(per_request_timeout)
             try:
+                soft404_by_base: dict[str, tuple[str, int, str] | None] = {}
                 for base_url, is_subdir in probe_targets:
                     hostname = urlsplit(base_url).hostname or ""
                     soft404 = self._baseline_soft404(
                         client, base_url, context, hostname, per_request_timeout
                     )
+                    if not is_subdir:
+                        soft404_by_base[base_url] = soft404
 
                     specs_to_probe = (
                         tuple(s for s in self._sensitive_paths if s.path in {"/.env", "/.git/HEAD", "/config.json", "/config.bak"})
@@ -311,6 +317,7 @@ class SensitiveFileDiscoveryAgent:
 
                             seen.add(probe_url)
                             preview = (response.text or "")[:180].strip()
+                            raw_req, raw_resp = format_http_exchange(response)
                             findings.append(
                                 ScanFinding(
                                     title=spec.title,
@@ -326,6 +333,8 @@ class SensitiveFileDiscoveryAgent:
                                         "content_length": len(response.content),
                                         "matched_signature": signature,
                                         "body_preview": preview,
+                                        "http_request": raw_req,
+                                        "http_response": raw_resp,
                                         "confidence": "high",
                                         "cvss_vector": spec.cvss_vector,
                                     },
@@ -340,10 +349,23 @@ class SensitiveFileDiscoveryAgent:
                         finally:
                             context.request_limiter.release(hostname)
 
+                api_candidates: list[AssetCandidate] = []
+                if self._enable_api_discovery and base_urls:
+                    api_findings, api_candidates = discover_api_surfaces(
+                        client=client,
+                        base_urls=base_urls,
+                        soft404_by_base=soft404_by_base,
+                        context=context,
+                        deadline=deadline,
+                        per_request_timeout=per_request_timeout,
+                    )
+                    findings.extend(api_findings)
+
                 return AgentResult(
                     agent_id=self.agent_id,
                     success=True,
                     findings=tuple(findings),
+                    asset_candidates=tuple(api_candidates),
                 )
             finally:
                 client.close()

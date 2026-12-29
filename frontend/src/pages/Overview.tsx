@@ -16,8 +16,11 @@ import { listProjects } from "../api/projects";
 import { listTargets } from "../api/targets";
 import { listScans } from "../api/scans";
 import { listFindings } from "../api/findings";
+import { listAuthorizationRequests } from "../api/authorization";
+import { useAuth } from "../auth/AuthContext";
 import { mockDashboard as sample } from "../data/mockData";
-import type { Finding, Scan, Target } from "../types";
+import type { AuthorizationRequest, Finding, Scan, Target } from "../types";
+import StatusBadge from "../components/common/StatusBadge";
 import ThemeToggle from "../components/common/ThemeToggle";
 
 const SEVERITY_META = [
@@ -36,9 +39,12 @@ const STATUS_META = [
 
 export default function Overview() {
   const navigate = useNavigate();
+  const { user, isReviewer } = useAuth();
+  const isReviewerOnly = user?.role === "reviewer";
   const [targets, setTargets] = useState<Target[]>([]);
   const [scans, setScans] = useState<Scan[]>([]);
   const [findings, setFindings] = useState<Finding[]>([]);
+  const [authRequests, setAuthRequests] = useState<AuthorizationRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -46,10 +52,13 @@ export default function Overview() {
     let cancelled = false;
     (async () => {
       try {
-        const [projectList, scanList, findingList] = await Promise.all([
+        const [projectList, scanList, findingList, requestList] = await Promise.all([
           listProjects(),
           listScans().catch(() => [] as Scan[]),
           listFindings().catch(() => [] as Finding[]),
+          isReviewer
+            ? listAuthorizationRequests().catch(() => [] as AuthorizationRequest[])
+            : Promise.resolve([] as AuthorizationRequest[]),
         ]);
         const targetLists = await Promise.all(
           projectList.map((p) => listTargets(p.id).catch(() => [] as Target[])),
@@ -58,6 +67,7 @@ export default function Overview() {
         setTargets(targetLists.flat());
         setScans(scanList);
         setFindings(findingList);
+        setAuthRequests(requestList);
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : "Failed to load dashboard.");
       } finally {
@@ -67,7 +77,7 @@ export default function Overview() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [isReviewer]);
 
   const targetByScan = useMemo(() => {
     const tMap = new Map(targets.map((t) => [t.id, t.value]));
@@ -165,10 +175,221 @@ export default function Overview() {
   const runningScans = scans.filter((s) => s.status === "running" || s.status === "queued");
   const failedScans = scans.filter((s) => s.status === "failed");
   const completedScans = scans.filter((s) => s.status === "completed");
+  const pendingReviews = authRequests.filter((r) => r.status === "pending");
+  const approvedReviews = authRequests.filter((r) => r.status === "approved");
+  const rejectedRevokedReviews = authRequests.filter(
+    (r) => r.status === "rejected" || r.status === "revoked",
+  );
+  const recentDecisions = authRequests.filter((r) => r.status !== "pending").slice(0, 6);
 
   const findingsCountByScan = new Map<string, number>();
   for (const f of findings) {
     findingsCountByScan.set(f.scan_id, (findingsCountByScan.get(f.scan_id) ?? 0) + 1);
+  }
+
+  if (isReviewerOnly) {
+    return (
+      <>
+        <div className="page-header">
+          <div>
+            <h1 className="page-title">Reviewer dashboard</h1>
+            <p className="page-subtitle">
+              Verify written scope permission before authorized scans can start.
+            </p>
+          </div>
+          <div className="page-actions">
+            <ThemeToggle />
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={() => navigate("/coverage")}
+            >
+              Coverage map
+            </button>
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={() => navigate("/reports")}
+            >
+              Scan reports
+            </button>
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={() => navigate("/authorization")}
+            >
+              Open queue
+            </button>
+          </div>
+        </div>
+
+        {error && <div className="error" role="alert">{error}</div>}
+
+        <div className="grid3" style={{ gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}>
+          <div className="kpi-card">
+            <span className="kpi-label">Pending review</span>
+            <span className="kpi-value kpi-value-medium">{pendingReviews.length}</span>
+          </div>
+          <div className="kpi-card">
+            <span className="kpi-label">Approved</span>
+            <span className="kpi-value kpi-value-approved">{approvedReviews.length}</span>
+          </div>
+          <div className="kpi-card">
+            <span className="kpi-label">Rejected / revoked</span>
+            <span className="kpi-value kpi-value-critical">{rejectedRevokedReviews.length}</span>
+          </div>
+          <div className="kpi-card">
+            <span className="kpi-label">Total requests</span>
+            <span className="kpi-value">{authRequests.length}</span>
+          </div>
+        </div>
+
+        <div className="card">
+          <div className="card-title-row">
+            <h2>Pending authorization approvals</h2>
+            <StatusBadge
+              label={
+                pendingReviews.length > 0
+                  ? `${pendingReviews.length} pending`
+                  : "All reviewed"
+              }
+            />
+          </div>
+          {pendingReviews.length === 0 ? (
+            <div className="empty">No pending authorization requests awaiting review.</div>
+          ) : (
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Target</th>
+                    <th>Requester</th>
+                    <th>Scope</th>
+                    <th>Evidence</th>
+                    <th>Requested</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pendingReviews.map((r) => (
+                    <tr key={r.id}>
+                      <td><strong>{r.target_value ?? r.target_id}</strong></td>
+                      <td className="muted">{r.requested_by}</td>
+                      <td className="mono">{r.requested_scope}</td>
+                      <td className="muted">{r.evidence_reference}</td>
+                      <td className="muted mono">{r.created_at.slice(0, 10)}</td>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn-primary btn-sm"
+                          onClick={() => navigate(`/authorization?request=${r.id}`)}
+                        >
+                          Review
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+
+        <div className="grid2">
+          <div className="card">
+            <div className="card-title-row">
+              <h2>Recent decisions</h2>
+              <Link to="/authorization" style={{ fontSize: "0.84rem" }}>
+                View all &rsaquo;
+              </Link>
+            </div>
+            {recentDecisions.length === 0 ? (
+              <div className="empty">No completed authorization reviews yet.</div>
+            ) : (
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Target</th>
+                      <th>Status</th>
+                      <th>Reason</th>
+                      <th>Reviewed</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {recentDecisions.map((r) => (
+                      <tr
+                        key={r.id}
+                        style={{ cursor: "pointer" }}
+                        onClick={() => navigate(`/authorization?request=${r.id}`)}
+                      >
+                        <td><strong>{r.target_value ?? r.target_id}</strong></td>
+                        <td><StatusBadge label={r.status} /></td>
+                        <td className="muted">{r.review_reason ?? "—"}</td>
+                        <td className="muted mono">
+                          {r.reviewed_at ? r.reviewed_at.slice(0, 10) : "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          <div className="card">
+            <div className="card-title-row">
+              <h2>Coverage map &amp; scan reports</h2>
+              <Link to="/reports" style={{ fontSize: "0.84rem" }}>
+                Open reports &rsaquo;
+              </Link>
+            </div>
+            {scans.length === 0 ? (
+              <div className="empty">No scans executed yet.</div>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {scans.slice(0, 5).map((s) => (
+                  <div
+                    key={s.id}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 10,
+                      padding: "8px 0",
+                      borderBottom: "1px solid var(--line-soft)",
+                      fontSize: "0.85rem",
+                    }}
+                  >
+                    <div>
+                      <span className="mono">{s.id.slice(0, 8)}</span>{" "}
+                      <span className="muted">({s.scan_type})</span>
+                    </div>
+                    <div className="toolbar" style={{ gap: 6 }}>
+                      <StatusBadge label={s.status} />
+                      <button
+                        type="button"
+                        className="btn-ghost btn-sm"
+                        onClick={() => navigate(`/coverage?scan=${s.id}`)}
+                      >
+                        Coverage
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-ghost btn-sm"
+                        onClick={() => navigate("/reports")}
+                      >
+                        Report
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </>
+    );
   }
 
   return (
@@ -186,6 +407,68 @@ export default function Overview() {
       </div>
 
       {error && <div className="error" role="alert">{error}</div>}
+
+      {isReviewer && (
+        <div className="card">
+          <div className="card-title-row">
+            <h2>Reviewer queue &middot; Authorization approvals</h2>
+            <div className="toolbar" style={{ gap: 8 }}>
+              <StatusBadge
+                label={
+                  pendingReviews.length > 0
+                    ? `${pendingReviews.length} pending`
+                    : "All reviewed"
+                }
+              />
+              <button
+                type="button"
+                className="btn-ghost btn-sm"
+                onClick={() => navigate("/authorization")}
+              >
+                Open queue
+              </button>
+            </div>
+          </div>
+          {pendingReviews.length === 0 ? (
+            <div className="muted" style={{ fontSize: "0.86rem" }}>
+              No pending authorization requests awaiting review.
+            </div>
+          ) : (
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Target</th>
+                    <th>Requester</th>
+                    <th>Scope</th>
+                    <th>Evidence</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pendingReviews.slice(0, 4).map((r) => (
+                    <tr key={r.id}>
+                      <td><strong>{r.target_value ?? r.target_id}</strong></td>
+                      <td className="muted">{r.requested_by}</td>
+                      <td className="mono">{r.requested_scope}</td>
+                      <td className="muted">{r.evidence_reference}</td>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn-primary btn-sm"
+                          onClick={() => navigate(`/authorization?request=${r.id}`)}
+                        >
+                          Review
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="grid2">
         <div className="card">

@@ -135,6 +135,9 @@ export default function Scans() {
 
   const [selectedRequestId, setSelectedRequestId] = useState("");
   const [scanType, setScanType] = useState<"web" | "full">("full");
+  const [showAuthHeaders, setShowAuthHeaders] = useState(false);
+  const [primaryAuthHeader, setPrimaryAuthHeader] = useState("");
+  const [secondaryAuthHeader, setSecondaryAuthHeader] = useState("");
 
   const [selectedScanId, setSelectedScanId] = useState<string | null>(null);
   const [selectedScan, setSelectedScan] = useState<Scan | null>(null);
@@ -502,6 +505,16 @@ export default function Scans() {
 
   const svgViewBox = "0 0 830 530";
 
+  const parseHeaderLine = (raw: string): Record<string, string> | undefined => {
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    const idx = trimmed.indexOf(":");
+    if (idx <= 0) return undefined;
+    const name = trimmed.slice(0, idx).trim();
+    const val = trimmed.slice(idx + 1).trim();
+    return name && val ? { [name]: val } : undefined;
+  };
+
   const onStartScan = async (e: FormEvent) => {
     e.preventDefault();
     if (!selectedRequestId) return;
@@ -511,14 +524,21 @@ export default function Scans() {
     setError(null);
     setNotice(null);
     try {
+      const authHeaders = parseHeaderLine(primaryAuthHeader);
+      const secondaryHeaders = parseHeaderLine(secondaryAuthHeader);
       const created = await createScan({
         target_id: authReq.target_id,
         authorization_request_id: authReq.id,
         scan_type: scanType,
+        ...(authHeaders ? { auth_headers: authHeaders } : {}),
+        ...(secondaryHeaders ? { secondary_auth_headers: secondaryHeaders } : {}),
       });
       setScans((prev) => [created, ...prev]);
       setSelectedScanId(created.id);
       setShowNewScan(false);
+      setPrimaryAuthHeader("");
+      setSecondaryAuthHeader("");
+      setShowAuthHeaders(false);
       setNotice(`Scan queued (${created.id.slice(0, 8)}).`);
     } catch (err) {
       setError(errorMessage(err));
@@ -667,12 +687,52 @@ export default function Scans() {
                   onChange={(e) => setScanType(e.target.value as "web" | "full")}
                   disabled={creating}
                 >
-                  <option value="full">Full (16 Agents)</option>
+                  <option value="full">Full (17 Agents)</option>
                   <option value="web">Web (Quick Headers)</option>
                 </select>
+                <button
+                  type="button"
+                  className="btn-ghost btn-sm"
+                  onClick={() => setShowAuthHeaders((v) => !v)}
+                  disabled={creating}
+                >
+                  {showAuthHeaders ? "Hide auth" : "Auth headers"}
+                </button>
                 <button type="submit" disabled={creating}>
                   {creating ? "Queueing..." : "Start scan"}
                 </button>
+                {showAuthHeaders && (
+                  <div
+                    style={{
+                      width: "100%",
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
+                      gap: 10,
+                      marginTop: 8,
+                    }}
+                  >
+                    <label className="field">
+                      <span>Primary auth header (for A05/A17)</span>
+                      <input
+                        type="password"
+                        placeholder="Authorization: Bearer <token>"
+                        value={primaryAuthHeader}
+                        onChange={(e) => setPrimaryAuthHeader(e.target.value)}
+                        disabled={creating}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>Secondary user header (optional, for IDOR)</span>
+                      <input
+                        type="password"
+                        placeholder="Authorization: Bearer <userB-token>"
+                        value={secondaryAuthHeader}
+                        onChange={(e) => setSecondaryAuthHeader(e.target.value)}
+                        disabled={creating}
+                      />
+                    </label>
+                  </div>
+                )}
               </>
             ) : (
               <span className="muted">Approve a target in Authorization before launching a scan.</span>

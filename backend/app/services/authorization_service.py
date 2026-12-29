@@ -3,7 +3,7 @@
 from datetime import datetime,timedelta, timezone
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.models.authorization import AuthorizationRequest
 from app.models.project import Project
@@ -128,16 +128,18 @@ def get_authorization_request(
     db: Session,
     request_id: str,
     owner_id: str,
+    include_all: bool = False,
 ) -> AuthorizationRequest | None:
     statement = (
         select(AuthorizationRequest)
+        .options(joinedload(AuthorizationRequest.target))
         .join(Target, AuthorizationRequest.target_id == Target.id)
         .join(Project, Target.project_id == Project.id)
-        .where(
-            AuthorizationRequest.id == request_id,
-            Project.owner_id == owner_id,
-        )
+        .where(AuthorizationRequest.id == request_id)
     )
+
+    if not include_all:
+        statement = statement.where(Project.owner_id == owner_id)
 
     return db.scalars(statement).first()
 
@@ -146,13 +148,17 @@ def list_authorization_requests(
     db: Session,
     owner_id: str,
     target_id: str | None = None,
+    include_all: bool = False,
 ) -> list[AuthorizationRequest]:
     statement = (
         select(AuthorizationRequest)
+        .options(joinedload(AuthorizationRequest.target))
         .join(Target, AuthorizationRequest.target_id == Target.id)
         .join(Project, Target.project_id == Project.id)
-        .where(Project.owner_id == owner_id)
     )
+
+    if not include_all:
+        statement = statement.where(Project.owner_id == owner_id)
 
     if target_id is not None:
         statement = statement.where(

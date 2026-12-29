@@ -38,7 +38,16 @@ def _seed_scan_and_finding(client, target_id, owner_email="targets-reviewer@exam
             evidence={"url": "https://example.com/", "missing_header": "content-security-policy"},
             remediation="Configure a Content-Security-Policy header.",
         )
-        db.add(finding)
+        info_finding = Finding(
+            scan_id=scan.id,
+            scanner_name="A14",
+            title="Informational server header note",
+            severity="informational",
+            description="Advisory note only.",
+            evidence={"url": "https://example.com/"},
+            remediation="No action required.",
+        )
+        db.add_all([finding, info_finding])
         db.commit()
         db.refresh(finding)
         return scan.id, finding.id
@@ -106,11 +115,17 @@ def test_list_and_download_reports(auth_client, target_id):
     body = dl_json.json()
     assert body["scan_id"] == scan_id
     assert len(body["findings"]) == 1
+    assert len(body["findings"][0]["steps_to_reproduce"]) >= 2
+    assert "curl" in body["findings"][0]["poc_curl"]
+    assert "GET / HTTP/1.1" in body["findings"][0]["http_request"]
+    assert "content-security-policy" in body["findings"][0]["http_response"]
 
     dl_text = auth_client.get(f"/api/v1/reports/{scan_id}/download?format=text")
     assert dl_text.status_code == 200
     assert "PENTURION Security Assessment Report" in dl_text.text
     assert "Missing Content-Security-Policy header" in dl_text.text
+    assert "Steps to Reproduce:" in dl_text.text
+    assert "Proof of Concept:" in dl_text.text
 
     dl_pdf = auth_client.get(f"/api/v1/reports/{scan_id}/download?format=pdf")
     assert dl_pdf.status_code == 200

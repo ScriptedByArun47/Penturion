@@ -112,6 +112,14 @@ export default function Reports() {
     }
   };
 
+  const visibleFindings = useMemo(
+    () =>
+      scanFindings.filter((f) =>
+        ["critical", "high", "medium", "low"].includes(f.severity.toLowerCase()),
+      ),
+    [scanFindings],
+  );
+
   if (loading) {
     return (
       <div className="card">
@@ -284,15 +292,13 @@ export default function Reports() {
             <div className="empty">Select a scan above to preview its report.</div>
           ) : (() => {
             const previewFindings = onlyInReport
-              ? scanFindings.filter((f) => f.in_report)
-              : scanFindings;
-            const infoCount = (sev.low ?? 0) + (sev.info ?? 0) + (sev.informational ?? 0);
+              ? visibleFindings.filter((f) => f.in_report)
+              : visibleFindings;
             const severityBoxes = [
               { label: "Critical", value: sev.critical ?? 0, color: "#f87171" },
               { label: "High", value: sev.high ?? 0, color: "#fb923c" },
               { label: "Medium", value: sev.medium ?? 0, color: "#facc15" },
               { label: "Low", value: sev.low ?? 0, color: "#60a5fa" },
-              { label: "Info", value: (sev.info ?? 0) + (sev.informational ?? 0), color: "var(--muted)" },
             ];
             return (
               <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
@@ -328,12 +334,12 @@ export default function Reports() {
                   <section>
                     <h4 style={{ margin: "0 0 8px", fontSize: "0.98rem" }}>1. Executive summary</h4>
                     <p className="muted" style={{ margin: "0 0 12px", fontSize: "0.88rem", lineHeight: 1.5 }}>
-                      This assessment identified {selectedReport.findings_count} findings across{" "}
+                      This assessment identified {previewFindings.length} actionable findings across{" "}
                       <span className="mono">{selectedReport.target}</span> ({sev.critical ?? 0} critical,{" "}
-                      {sev.high ?? 0} high, {sev.medium ?? 0} medium, and {infoCount} low or informational).
+                      {sev.high ?? 0} high, {sev.medium ?? 0} medium, and {sev.low ?? 0} low).
                       Prioritize critical and high-severity issues to reduce immediate exposure.
                     </p>
-                    <div className="grid5">
+                    <div className="grid3" style={{ gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}>
                       {severityBoxes.map((b) => (
                         <div key={b.label} className="kpi-card">
                           <span className="kpi-label">{b.label}</span>
@@ -408,9 +414,37 @@ export default function Reports() {
                     ) : (
                       <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                         {previewFindings.slice(0, 6).map((f) => {
-                          const evidenceText = Object.keys(f.evidence ?? {}).length > 0
-                            ? JSON.stringify(f.evidence)
-                            : "Captured during automated agent execution.";
+                          const ev = f.evidence ?? {};
+                          const url = typeof ev.url === "string" ? ev.url : typeof ev.matched_at === "string" ? ev.matched_at : "";
+                          const method = typeof ev.method === "string" ? ev.method.toUpperCase() : "GET";
+                          const pocCurl =
+                            typeof ev.poc_curl === "string"
+                              ? ev.poc_curl
+                              : typeof ev.curl_command === "string"
+                                ? ev.curl_command
+                                : url
+                                  ? `curl -i -sS ${method !== "GET" ? `-X ${method} ` : ""}"${url}"`
+                                  : null;
+                          const httpReq =
+                            typeof ev.http_request === "string"
+                              ? ev.http_request
+                              : url
+                                ? `${method} ${url} HTTP/1.1`
+                                : null;
+                          const httpResp =
+                            typeof ev.http_response === "string"
+                              ? ev.http_response
+                              : ev.http_status
+                                ? `HTTP/1.1 ${ev.http_status}${typeof ev.body_preview === "string" ? `\n\n${ev.body_preview}` : ""}`
+                                : null;
+                          const steps = Array.isArray(ev.reproduction_steps)
+                            ? ev.reproduction_steps.map(String)
+                            : url
+                              ? [
+                                  `Send ${method} request to ${url}.`,
+                                  `Inspect the HTTP ${ev.http_status ?? 200} response for the reported condition.`,
+                                ]
+                              : ["Inspect target configuration for the reported condition."];
                           return (
                             <div
                               key={f.id}
@@ -421,7 +455,7 @@ export default function Reports() {
                                 background: "var(--panel-subtle)",
                                 display: "flex",
                                 flexDirection: "column",
-                                gap: 6,
+                                gap: 8,
                                 fontSize: "0.84rem",
                               }}
                             >
@@ -430,13 +464,35 @@ export default function Reports() {
                                 <StatusBadge label={f.severity} />
                               </div>
                               <div>
-                                <span className="muted">Evidence: </span>
-                                <span className="mono" style={{ wordBreak: "break-word" }}>{evidenceText}</span>
-                              </div>
-                              <div>
                                 <span className="muted">Impact: </span>
                                 <span>{f.description}</span>
                               </div>
+                              <div>
+                                <div className="muted" style={{ marginBottom: 4 }}>Steps to reproduce:</div>
+                                <ol style={{ margin: 0, paddingLeft: 18 }}>
+                                  {steps.map((s, idx) => (
+                                    <li key={idx}>{s}</li>
+                                  ))}
+                                </ol>
+                              </div>
+                              {pocCurl && (
+                                <div>
+                                  <div className="muted" style={{ marginBottom: 4 }}>Proof of concept:</div>
+                                  <pre className="code-box" style={{ margin: 0, padding: 8 }}>{pocCurl}</pre>
+                                </div>
+                              )}
+                              {httpReq && (
+                                <div>
+                                  <div className="muted" style={{ marginBottom: 4 }}>HTTP request:</div>
+                                  <pre className="code-box" style={{ margin: 0, padding: 8 }}>{httpReq}</pre>
+                                </div>
+                              )}
+                              {httpResp && (
+                                <div>
+                                  <div className="muted" style={{ marginBottom: 4 }}>HTTP response:</div>
+                                  <pre className="code-box" style={{ margin: 0, padding: 8 }}>{httpResp}</pre>
+                                </div>
+                              )}
                               <div>
                                 <span className="muted">Fix: </span>
                                 <span>{f.remediation}</span>

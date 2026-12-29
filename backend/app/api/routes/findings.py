@@ -40,8 +40,9 @@ def list_findings(
     statement = (
         select(Finding)
         .join(Scan, Finding.scan_id == Scan.id)
-        .where(Scan.requested_by == current_user.id)
     )
+    if current_user.role not in {"reviewer", "admin"}:
+        statement = statement.where(Scan.requested_by == current_user.id)
 
     if scan_id is not None:
         statement = statement.where(Finding.scan_id == scan_id)

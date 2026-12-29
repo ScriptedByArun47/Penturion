@@ -178,5 +178,45 @@
     "summary": "Redis Lua sandbox escape leading to remote code execution.",
     "remediation": "Upgrade Redis and restrict network access via firewall/bind.",
     "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H"
+  },
+  {
+    "cve_id": "CVE-2021-23337",
+    "product": "lodash",
+    "min_version": "4.0.0",
+    "max_version_exclusive": "4.17.21",
+    "severity": "high",
+    "summary": "Lodash prior to 4.17.21 is vulnerable to command injection via template and prototype pollution.",
+    "remediation": "Upgrade Lodash to 4.17.21 or later.",
+    "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:H/UI:N/S:U/C:H/I:H/A:H"
+  },
+  {
+    "cve_id": "CVE-2020-7676",
+    "product": "angular",
+    "min_version": "1.0.0",
+    "max_version_exclusive": "1.8.0",
+    "severity": "medium",
+    "summary": "AngularJS prior to 1.8.0 contains XSS vulnerabilities via JQLite.",
+    "remediation": "Upgrade to Angular 2+ or AngularJS 1.8.x+.",
+    "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N"
+  },
+  {
+    "cve_id": "CVE-2022-31129",
+    "product": "moment",
+    "min_version": "2.0.0",
+    "max_version_exclusive": "2.29.4",
+    "severity": "medium",
+    "summary": "Moment.js prior to 2.29.4 is vulnerable to inefficient regular expression complexity (ReDoS).",
+    "remediation": "Upgrade Moment.js to 2.29.4 or migrate to a maintained date library.",
+    "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+  },
+  {
+    "cve_id": "CVE-2023-45857",
+    "product": "axios",
+    "min_version": "0.8.1",
+    "max_version_exclusive": "1.6.0",
+    "severity": "medium",
+    "summary": "Axios prior to 1.6.0 inadvertently reveals confidential XSRF-TOKEN header to third-party hosts.",
+    "remediation": "Upgrade Axios to 1.6.0 or later.",
+    "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:N/A:N"
   }
 ]

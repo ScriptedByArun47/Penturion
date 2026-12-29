@@ -12,6 +12,8 @@ class ScanCreate(BaseModel):
     target_id: str = Field(min_length=1, max_length=36)
     authorization_request_id: str = Field(min_length=36, max_length=36)
     scan_type: Literal["web", "full"] = "web"
+    auth_headers: dict[str, str] | None = None
+    secondary_auth_headers: dict[str, str] | None = None
 
 
 class ScanResponse(BaseModel):

@@ -63,6 +63,7 @@ def list_requests(
         db=db,
         owner_id=current_user.id,
         target_id=target_id,
+        include_all=current_user.role in {"reviewer", "admin"},
     )
 
 
@@ -79,6 +80,7 @@ def get_request(
         db=db,
         request_id=request_id,
         owner_id=current_user.id,
+        include_all=current_user.role in {"reviewer", "admin"},
     )
 
     if request is None:

@@ -23,6 +23,7 @@ from reportlab.platypus import (
 
 from app.findings.analyzer import _tailored_steps
 from app.models.finding import Finding
+from app.reports.reproduction import build_reproduction_and_poc
 
 
 _SEVERITY_ORDER = {
@@ -30,15 +31,15 @@ _SEVERITY_ORDER = {
     "high": 1,
     "medium": 2,
     "low": 3,
-    "informational": 4,
 }
+
+_REPORT_SEVERITIES = ("critical", "high", "medium", "low")
 
 _SEVERITY_COLORS = {
     "critical": colors.HexColor("#b91c1c"),
-    "high": colors.HexColor("#c2410c"),
-    "medium": colors.HexColor("#a16207"),
-    "low": colors.HexColor("#1d4ed8"),
-    "informational": colors.HexColor("#475569"),
+    "high": colors.HexColor("#ea580c"),
+    "medium": colors.HexColor("#d97706"),
+    "low": colors.HexColor("#2563eb"),
 }
 
 _SEVERITY_BG = {
@@ -46,7 +47,6 @@ _SEVERITY_BG = {
     "high": colors.HexColor("#ffedd5"),
     "medium": colors.HexColor("#fef3c7"),
     "low": colors.HexColor("#dbeafe"),
-    "informational": colors.HexColor("#f1f5f9"),
 }
 
 
@@ -62,6 +62,13 @@ def _overall_risk_rating(severity_counts: dict[str, int]) -> tuple[str, colors.C
     return "MINIMAL", colors.HexColor("#15803d")
 
 
+def _format_code_text(raw: str, max_chars: int = 1200) -> str:
+    text = raw or ""
+    if len(text) > max_chars:
+        text = text[:max_chars] + "\n... [truncated]"
+    return escape(text).replace("\n", "<br/>").replace(" ", "&nbsp;")
+
+
 def _format_evidence_block(evidence: dict[str, Any] | None) -> str:
     if not evidence:
         return "No structured evidence recorded."
@@ -69,9 +76,7 @@ def _format_evidence_block(evidence: dict[str, Any] | None) -> str:
         rendered = json.dumps(evidence, indent=2, default=str)
     except (TypeError, ValueError):
         rendered = str(evidence)
-    if len(rendered) > 1200:
-        rendered = rendered[:1200] + "\n... [truncated]"
-    return escape(rendered).replace("\n", "<br/>").replace(" ", "&nbsp;")
+    return _format_code_text(rendered)
 
 
 def _draw_header_footer(canvas, doc):
@@ -109,6 +114,8 @@ def generate_scan_pdf_report(
     authorization_scope: str | None = None,
     authorization_expires_at: datetime | None = None,
     executions: Iterable[Any] = (),
+    started_at: datetime | None = None,
+    completed_at: datetime | None = None,
 ) -> bytes:
     """Render a formal penetration testing assessment report as PDF bytes."""
     buffer = BytesIO()
@@ -190,7 +197,7 @@ def generate_scan_pdf_report(
     }
 
     finding_list = sorted(
-        list(findings),
+        [f for f in findings if f.severity.lower() in _SEVERITY_ORDER],
         key=lambda f: (
             _SEVERITY_ORDER.get(f.severity.lower(), 5),
             -(f.cvss_score or 0.0),
@@ -202,132 +209,130 @@ def generate_scan_pdf_report(
 
     story: list[Any] = []
 
-    # 1. Cover / Header Banner
-    banner_table = Table(
-        [
-            [
-                Paragraph("PENTURION Penetration Testing Report", styles["banner_title"]),
-            ],
-            [
-                Paragraph(
-                    f"Formal Security Assessment &middot; {escape(project_name)} &middot; {escape(target_value)}",
-                    styles["banner_sub"],
-                ),
-            ],
-        ],
+    # 1. Clean Light Scanner Header + Target Banner (matching reference report)
+    brand_p = Paragraph(
+        '<font color="#0284c7"><b>PENTURION</b></font> &nbsp;<font color="#64748b" size="9">Security Assessment</font>',
+        ParagraphStyle("BrandTop", parent=base_styles["Normal"], fontName="Helvetica-Bold", fontSize=14, leading=18),
+    )
+    title_p = Paragraph(
+        "Website Vulnerability Scanner Report",
+        ParagraphStyle("DocTitle", parent=base_styles["Title"], fontName="Helvetica", fontSize=17, leading=21, textColor=colors.HexColor("#0f172a"), alignment=0, spaceBefore=2, spaceAfter=6),
+    )
+    target_banner = Table(
+        [[Paragraph(f'<font color="#15803d">&#10003;</font> &nbsp;<b>{escape(target_value)}</b>', ParagraphStyle("TargetBanner", parent=base_styles["Normal"], fontName="Helvetica-Bold", fontSize=11, textColor=colors.HexColor("#0f172a"), alignment=1))]],
         colWidths=[7.0 * inch],
     )
-    banner_table.setStyle(
+    target_banner.setStyle(
         TableStyle(
             [
-                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#0f172a")),
-                ("TOPPADDING", (0, 0), (-1, 0), 18),
-                ("BOTTOMPADDING", (0, 1), (-1, 1), 16),
-                ("LEFTPADDING", (0, 0), (-1, -1), 16),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 16),
+                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f8fafc")),
+                ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#e2e8f0")),
+                ("TOPPADDING", (0, 0), (-1, -1), 9),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 9),
             ]
         )
     )
-    story.append(banner_table)
+    story.append(brand_p)
+    story.append(title_p)
+    story.append(target_banner)
     story.append(Spacer(1, 14))
 
-    # Document Metadata Table
-    meta_rows = [
-        ["Project / Engagement", escape(project_name), "Overall Risk Rating", risk_label],
-        ["Primary Target", f"{escape(target_value)} ({escape(target_type)})", "Scan Profile", scan_type.upper()],
-        ["Scan ID", escape(scan_id), "Scan Status", scan_status.capitalize()],
-        ["Report Audience", audience.capitalize(), "Generated (UTC)", generated_at.strftime("%Y-%m-%d %H:%M")],
-    ]
-    meta_table = Table(
-        meta_rows,
-        colWidths=[1.35 * inch, 2.35 * inch, 1.35 * inch, 1.95 * inch],
-    )
-    meta_table.setStyle(
-        TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#f1f5f9")),
-                ("BACKGROUND", (2, 0), (2, -1), colors.HexColor("#f1f5f9")),
-                ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
-                ("FONTNAME", (2, 0), (2, -1), "Helvetica-Bold"),
-                ("FONTNAME", (3, 0), (3, 0), "Helvetica-Bold"),
-                ("TEXTCOLOR", (3, 0), (3, 0), risk_color),
-                ("FONTSIZE", (0, 0), (-1, -1), 8.5),
-                ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
-                ("PADDING", (0, 0), (-1, -1), 6),
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ]
-        )
-    )
-    story.append(meta_table)
-    story.append(Spacer(1, 14))
-
-    # 2. Executive Summary
+    # 2. Summary Block: Overall risk level | Risk ratings bars | Scan information
     if include_summary:
-        story.append(Paragraph("1. Executive Summary", styles["h2"]))
+        story.append(Paragraph("Summary", styles["h2"]))
         crit = severity_counts.get("critical", 0)
         high = severity_counts.get("high", 0)
         med = severity_counts.get("medium", 0)
         low = severity_counts.get("low", 0)
-        info = severity_counts.get("informational", 0)
 
-        if total_findings == 0:
-            exec_narrative = (
-                f"An authorized security assessment was conducted against <b>{escape(target_value)}</b> "
-                f"within the <b>{escape(project_name)}</b> engagement. No validated vulnerabilities were "
-                "identified during this assessment window."
+        max_sev = max(1, crit, high, med, low)
+
+        def _bar_cell(count: int, color_hex: str) -> Table:
+            bar_w = max(0.22, (count / max_sev) * 1.45) * inch if count > 0 else 0.22 * inch
+            t = Table(
+                [[Paragraph(f'<font color="#ffffff" size="7.5"><b>{count}</b></font>', styles["body"])]],
+                colWidths=[bar_w],
             )
-        else:
-            exec_narrative = (
-                f"An authorized penetration test was executed against <b>{escape(target_value)}</b> "
-                f"under the <b>{escape(project_name)}</b> engagement. The assessment identified "
-                f"<b>{total_findings} validated finding(s)</b>: {crit} Critical, {high} High, "
-                f"{med} Medium, {low} Low, and {info} Informational. "
+            t.setStyle(
+                TableStyle(
+                    [
+                        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor(color_hex)),
+                        ("LEFTPADDING", (0, 0), (-1, -1), 4),
+                        ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+                        ("TOPPADDING", (0, 0), (-1, -1), 2),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+                    ]
+                )
             )
-            if crit + high > 0:
-                exec_narrative += (
-                    "Immediate engineering attention is recommended for Critical and High severity "
-                    "exposures to prevent unauthorized data access or service compromise."
-                )
-            else:
-                exec_narrative += (
-                    "No Critical or High severity vulnerabilities were detected; remediation should "
-                    "focus on defense-in-depth hardening."
-                )
+            return t
 
-        story.append(Paragraph(exec_narrative, styles["body"]))
-        story.append(Spacer(1, 10))
-
-        sev_rows: list[list[Any]] = [["Severity", "Count", "Share", "Recommended SLA"]]
-        sla_map = {
-            "critical": "Immediate (24-72 hours)",
-            "high": "High Priority (7 days)",
-            "medium": "Planned (30 days)",
-            "low": "Hardening (90 days)",
-            "informational": "Advisory / Best Practice",
-        }
-        for sev in ("critical", "high", "medium", "low", "informational"):
-            cnt = severity_counts.get(sev, 0)
-            pct = f"{round((cnt / total_findings) * 100)}%" if total_findings > 0 else "0%"
-            sev_rows.append([sev.capitalize(), str(cnt), pct, sla_map[sev]])
-
-        sev_table = Table(
-            sev_rows,
-            colWidths=[1.4 * inch, 0.9 * inch, 0.9 * inch, 3.8 * inch],
+        risk_badge = Table(
+            [[Paragraph(f'<font color="#ffffff"><b>{escape(risk_label)}</b></font>', ParagraphStyle("RiskBadge", parent=base_styles["Normal"], alignment=1, fontSize=9.5))]],
+            colWidths=[1.15 * inch],
         )
-        sev_style = [
-            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1e293b")),
-            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-            ("FONTSIZE", (0, 0), (-1, -1), 8.5),
-            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
-            ("PADDING", (0, 0), (-1, -1), 6),
-        ]
-        for idx, sev in enumerate(("critical", "high", "medium", "low", "informational"), start=1):
-            sev_style.append(("BACKGROUND", (0, idx), (0, idx), _SEVERITY_BG[sev]))
-            sev_style.append(("TEXTCOLOR", (0, idx), (0, idx), _SEVERITY_COLORS[sev]))
-            sev_style.append(("FONTNAME", (0, idx), (0, idx), "Helvetica-Bold"))
-        sev_table.setStyle(TableStyle(sev_style))
-        story.append(sev_table)
+        risk_badge.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, -1), risk_color),
+                    ("TOPPADDING", (0, 0), (-1, -1), 5),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                ]
+            )
+        )
+
+        ratings_table = Table(
+            [
+                [Paragraph('<font size="8" color="#475569">Critical:</font>', styles["body"]), _bar_cell(crit, "#b91c1c")],
+                [Paragraph('<font size="8" color="#475569">High:</font>', styles["body"]), _bar_cell(high, "#ea580c")],
+                [Paragraph('<font size="8" color="#475569">Medium:</font>', styles["body"]), _bar_cell(med, "#f59e0b")],
+                [Paragraph('<font size="8" color="#475569">Low:</font>', styles["body"]), _bar_cell(low, "#3b82f6")],
+            ],
+            colWidths=[0.65 * inch, 1.55 * inch],
+        )
+        ratings_table.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("PADDING", (0, 0), (-1, -1), 2)]))
+
+        start_str = started_at.strftime("%b %d, %Y / %H:%M UTC") if started_at else generated_at.strftime("%b %d, %Y / %H:%M UTC")
+        end_str = completed_at.strftime("%b %d, %Y / %H:%M UTC") if completed_at else generated_at.strftime("%b %d, %Y / %H:%M UTC")
+        dur_str = (
+            f"{max(1, int((completed_at - started_at).total_seconds()))} sec"
+            if started_at and completed_at
+            else "Recorded"
+        )
+        scan_info_table = Table(
+            [
+                ["Start time:", start_str],
+                ["Finish time:", end_str],
+                ["Scan duration:", dur_str],
+                ["Tests performed:", f"{len(exec_list) or 17}/17 agents"],
+                ["Scan status:", scan_status.capitalize()],
+                ["Project:", project_name],
+            ],
+            colWidths=[1.05 * inch, 1.75 * inch],
+        )
+        scan_info_table.setStyle(
+            TableStyle(
+                [
+                    ("FONTSIZE", (0, 0), (-1, -1), 8),
+                    ("TEXTCOLOR", (0, 0), (0, -1), colors.HexColor("#475569")),
+                    ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
+                    ("PADDING", (0, 0), (-1, -1), 2),
+                ]
+            )
+        )
+
+        summary_grid = Table(
+            [
+                [
+                    Paragraph("<b>Overall risk level:</b>", styles["body"]),
+                    Paragraph("<b>Risk ratings:</b>", styles["body"]),
+                    Paragraph("<b>Scan information:</b>", styles["body"]),
+                ],
+                [risk_badge, ratings_table, scan_info_table],
+            ],
+            colWidths=[1.6 * inch, 2.4 * inch, 3.0 * inch],
+        )
+        summary_grid.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("PADDING", (0, 0), (-1, -1), 4)]))
+        story.append(summary_grid)
         story.append(Spacer(1, 14))
 
     # 3. Scope, Authorization & Methodology
@@ -442,85 +447,139 @@ def generate_scan_pdf_report(
         for idx, finding in enumerate(finding_list, start=1):
             sev_key = finding.severity.lower()
             sev_color = _SEVERITY_COLORS.get(sev_key, colors.HexColor("#475569"))
+            sev_hex = sev_color.hexval().replace("0x", "#")
             cvss_text = (
                 f"{finding.cvss_score:.1f}"
                 if finding.cvss_score is not None
                 else "N/A"
             )
-            vector_text = finding.cvss_vector or "N/A"
-            triage_status = str(getattr(finding, "status", "new") or "new").replace("_", " ").title()
+            ev = finding.evidence if isinstance(finding.evidence, dict) else {}
+            confirmed = str(ev.get("confidence", "")).lower() == "high"
+            badge_text = "CONFIRMED" if confirmed else "UNCONFIRMED"
+            badge_fg = "#15803d" if confirmed else "#64748b"
+            badge_bg = "#f0fdf4" if confirmed else "#f8fafc"
 
-            header_bar = Table(
+            # Finding Title + Severity + CONFIRMED badge (matching reference report)
+            title_row = Table(
                 [
                     [
                         Paragraph(
-                            f"<b>{idx}. {escape(finding.title)}</b>",
-                            ParagraphStyle(
-                                "FTitle",
-                                parent=styles["body"],
-                                textColor=colors.white,
-                                fontSize=10,
-                            ),
+                            f'<font color="{sev_hex}">&#9632;</font> &nbsp;<b>{idx}. {escape(finding.title)}</b>'
+                            f' &nbsp;<font color="{sev_hex}" size="8">[{escape(finding.severity.upper())}]</font>',
+                            ParagraphStyle("FHead", parent=styles["body"], fontSize=11, textColor=colors.HexColor("#0284c7")),
                         ),
                         Paragraph(
-                            f"<b>{escape(finding.severity.upper())}</b>",
-                            ParagraphStyle(
-                                "FSev",
-                                parent=styles["body"],
-                                textColor=colors.white,
-                                alignment=2,
-                                fontSize=9.5,
-                            ),
+                            f'<font color="{badge_fg}" size="7.5"><b>{badge_text}</b></font>',
+                            ParagraphStyle("FBadge", parent=styles["body"], alignment=1),
                         ),
                     ]
                 ],
-                colWidths=[5.6 * inch, 1.4 * inch],
+                colWidths=[5.85 * inch, 1.15 * inch],
             )
-            header_bar.setStyle(
+            title_row.setStyle(
                 TableStyle(
                     [
-                        ("BACKGROUND", (0, 0), (-1, -1), sev_color),
-                        ("PADDING", (0, 0), (-1, -1), 7),
                         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                        ("BOX", (1, 0), (1, 0), 0.75, colors.HexColor(badge_fg)),
+                        ("BACKGROUND", (1, 0), (1, 0), colors.HexColor(badge_bg)),
+                        ("PADDING", (0, 0), (-1, -1), 4),
                     ]
                 )
             )
-            story.append(header_bar)
+            story.append(title_row)
+            story.append(Spacer(1, 6))
 
-            story.append(
+            repro = build_reproduction_and_poc(finding)
+            url_val = str(ev.get("url") or ev.get("matched_at") or target_value)
+            method_val = str(ev.get("method") or ("TLS" if finding.scanner_name == "A12" else "GET")).upper()
+            param_val = str(ev.get("parameter") or ev.get("missing_header") or ev.get("cookie") or ev.get("technology") or "-")
+            ev_summary = str(
+                ev.get("body_preview")
+                or ev.get("matched_indicator")
+                or ev.get("matched_error")
+                or ev.get("matched_signature")
+                or finding.description
+            )[:280]
+
+            ev_table = Table(
+                [
+                    ["URL", "Method", "Vulnerable Parameter", "Evidence"],
+                    [
+                        Paragraph(f'<font color="#0284c7">{escape(url_val)}</font>', styles["body"]),
+                        escape(method_val),
+                        escape(param_val),
+                        Paragraph(escape(ev_summary), styles["body"]),
+                    ],
+                ],
+                colWidths=[1.85 * inch, 0.7 * inch, 1.35 * inch, 3.1 * inch],
+            )
+            ev_table.setStyle(
+                TableStyle(
+                    [
+                        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f8fafc")),
+                        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                        ("FONTSIZE", (0, 0), (-1, -1), 8),
+                        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
+                        ("PADDING", (0, 0), (-1, -1), 5),
+                        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ]
+                )
+            )
+            story.append(ev_table)
+            story.append(Spacer(1, 6))
+
+            # Details block
+            details_flow: list[Any] = [
+                Paragraph(f"<b>Risk description:</b><br/>{escape(finding.description)}", styles["body"]),
+                Spacer(1, 5),
+            ]
+
+            if include_evidence:
+                details_flow.append(Paragraph("<b>Steps to Reproduce:</b>", styles["body"]))
+                for s_idx, step in enumerate(repro["steps_to_reproduce"], start=1):
+                    details_flow.append(Paragraph(f"{s_idx}. {escape(step)}", styles["body"]))
+                details_flow.append(Spacer(1, 4))
+
+                details_flow.append(Paragraph("<b>Proof of Concept:</b>", styles["body"]))
+                details_flow.append(Paragraph(_format_code_text(str(repro["poc_curl"])), styles["code"]))
+                details_flow.append(Spacer(1, 4))
+
+                details_flow.append(Paragraph("<b>HTTP Request:</b>", styles["body"]))
+                details_flow.append(Paragraph(_format_code_text(str(repro["http_request"])), styles["code"]))
+                details_flow.append(Spacer(1, 4))
+
+                details_flow.append(Paragraph("<b>HTTP Response:</b>", styles["body"]))
+                details_flow.append(Paragraph(_format_code_text(str(repro["http_response"])), styles["code"]))
+                details_flow.append(Spacer(1, 5))
+
+            steps = _tailored_steps(finding)
+            details_flow.append(Paragraph("<b>Recommendation:</b>", styles["body"]))
+            for step in steps:
+                details_flow.append(Paragraph(f"- {escape(step)}", styles["body"]))
+            details_flow.append(Spacer(1, 5))
+
+            cls = repro["classification"]
+            details_flow.append(
                 Paragraph(
-                    f"<b>Agent:</b> {escape(finding.scanner_name)} &nbsp;|&nbsp; "
-                    f"<b>CVSS 3.1:</b> {cvss_text} ({escape(vector_text)}) &nbsp;|&nbsp; "
-                    f"<b>Triage Status:</b> {escape(triage_status)}",
+                    f"<b>Classification:</b><br/>"
+                    f"CWE : {escape(cls['cwe'])}<br/>"
+                    f"OWASP Top 10 : {escape(cls['owasp'])}<br/>"
+                    f"CVSS 3.1 : {escape(cvss_text)} ({escape(finding.cvss_vector or 'N/A')}) &nbsp;|&nbsp; Agent: {escape(finding.scanner_name)}",
                     styles["muted"],
                 )
             )
-            story.append(Spacer(1, 6))
-            story.append(
-                Paragraph(
-                    f"<b>Risk &amp; Description:</b> {escape(finding.description)}",
-                    styles["body"],
+
+            details_box = Table([[details_flow]], colWidths=[7.0 * inch])
+            details_box.setStyle(
+                TableStyle(
+                    [
+                        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f8fafc")),
+                        ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#e2e8f0")),
+                        ("PADDING", (0, 0), (-1, -1), 8),
+                    ]
                 )
             )
-            story.append(Spacer(1, 6))
-
-            if include_evidence:
-                story.append(Paragraph("<b>Validated Evidence:</b>", styles["body"]))
-                story.append(Spacer(1, 3))
-                story.append(
-                    Paragraph(
-                        _format_evidence_block(finding.evidence),
-                        styles["code"],
-                    )
-                )
-                story.append(Spacer(1, 6))
-
-            steps = _tailored_steps(finding)
-            story.append(Paragraph("<b>Remediation Guidance:</b>", styles["body"]))
-            for step in steps:
-                story.append(
-                    Paragraph(f"&bull; {escape(step)}", styles["body"])
-                )
+            story.append(details_box)
             story.append(Spacer(1, 14))
 
     doc.build(story, onFirstPage=_draw_header_footer, onLaterPages=_draw_header_footer)

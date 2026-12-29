@@ -45,7 +45,11 @@ def get_scans(
 ):
     """List scans requested by the authenticated user."""
 
-    return list_scans(db=db, owner_id=current_user.id)
+    return list_scans(
+        db=db,
+        owner_id=current_user.id,
+        include_all=current_user.role in {"reviewer", "admin"},
+    )
 
 
 @router.get("/{scan_id}", response_model=ScanResponse)
@@ -60,6 +64,7 @@ def get_scan_details(
         db=db,
         scan_id=scan_id,
         owner_id=current_user.id,
+        include_all=current_user.role in {"reviewer", "admin"},
     )
 
     if scan is None:
@@ -78,7 +83,12 @@ def get_scan_agent_executions(
     current_user: User = Depends(get_current_user),
 ):
     """List per-agent execution timeline records for an owned scan."""
-    scan = get_scan(db=db, scan_id=scan_id, owner_id=current_user.id)
+    scan = get_scan(
+        db=db,
+        scan_id=scan_id,
+        owner_id=current_user.id,
+        include_all=current_user.role in {"reviewer", "admin"},
+    )
     if scan is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -109,8 +119,9 @@ def compare_scans(
     current_user: User = Depends(get_current_user),
 ):
     """Compare findings between a baseline scan and the current scan."""
-    current = get_scan(db=db, scan_id=scan_id, owner_id=current_user.id)
-    baseline = get_scan(db=db, scan_id=baseline_scan_id, owner_id=current_user.id)
+    is_rev = current_user.role in {"reviewer", "admin"}
+    current = get_scan(db=db, scan_id=scan_id, owner_id=current_user.id, include_all=is_rev)
+    baseline = get_scan(db=db, scan_id=baseline_scan_id, owner_id=current_user.id, include_all=is_rev)
     if current is None or baseline is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -193,7 +204,12 @@ def get_scan_coverage(
     current_user: User = Depends(get_current_user),
 ):
     """Build an agent-by-host coverage matrix and gap report for an owned scan."""
-    scan = get_scan(db=db, scan_id=scan_id, owner_id=current_user.id)
+    scan = get_scan(
+        db=db,
+        scan_id=scan_id,
+        owner_id=current_user.id,
+        include_all=current_user.role in {"reviewer", "admin"},
+    )
     if scan is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -311,6 +327,8 @@ def create_new_scan(
             owner_id=current_user.id,
             authorization_request_id=scan_data.authorization_request_id,
             scan_type=scan_data.scan_type,
+            auth_headers=scan_data.auth_headers,
+            secondary_auth_headers=scan_data.secondary_auth_headers,
         )
         return scan
 

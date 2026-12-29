@@ -367,3 +367,47 @@ def test_get_scan_coverage_returns_matrix_and_counts(auth_client, target_id):
     assert cells[("A11", host)]["status"] == "findings"
     assert cells[("A12", host)]["status"] == "failed"
     assert cells[("A12", host)]["error_message"] == "TLS handshake timeout"
+
+
+def test_full_scan_forwards_and_cleans_up_ephemeral_auth_headers(auth_client, target_id):
+    from unittest.mock import patch
+    from tests.test_full_scan_orchestration import create_approved_authorization
+    from tests.test_scan_lifecycle import get_test_db
+    from app.scanners.orchestrator import OrchestrationResult
+    from app.services.scan_service import _scan_auth_path, process_next_scan
+
+    auth_req_id = create_approved_authorization(auth_client, target_id)
+
+    res = auth_client.post(
+        "/api/v1/scans",
+        json={
+            "target_id": target_id,
+            "authorization_request_id": auth_req_id,
+            "scan_type": "full",
+            "auth_headers": {"Authorization": "Bearer userA"},
+            "secondary_auth_headers": {"Authorization": "Bearer userB"},
+        },
+    )
+    assert res.status_code == 201
+    scan_id = res.json()["id"]
+    assert _scan_auth_path(scan_id).is_file()
+
+    captured_meta = {}
+
+    def fake_run(self, context, **kwargs):
+        captured_meta.update(context.metadata)
+        return OrchestrationResult(results={}, findings=(), discovered_assets=())
+
+    db_generator, db = get_test_db(auth_client)
+    try:
+        with patch("app.services.scan_service.AgentOrchestrator.run", new=fake_run):
+            processed = process_next_scan(db)
+        assert processed is not None
+        assert processed.status == "completed"
+    finally:
+        db_generator.close()
+
+    assert captured_meta["auth_headers"] == {"Authorization": "Bearer userA"}
+    assert captured_meta["secondary_auth_headers"] == {"Authorization": "Bearer userB"}
+    assert not _scan_auth_path(scan_id).exists()
+

@@ -42,6 +42,50 @@ _NOISY_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".css", ".woff", "
 _MAX_JS_ASSETS = 25
 _MAX_JS_BYTES = 512 * 1024  # 512 KB per JS file
 
+_JS_LIB_URL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("jQuery", re.compile(r"\bjquery[-/@_]?v?(\d+\.\d+\.\d+)\b", re.IGNORECASE)),
+    ("Bootstrap", re.compile(r"\bbootstrap[-/@_]?v?(\d+\.\d+\.\d+)\b", re.IGNORECASE)),
+    ("Lodash", re.compile(r"\blodash[-/@_]?v?(\d+\.\d+\.\d+)\b", re.IGNORECASE)),
+    ("Angular", re.compile(r"\bangular(?:js)?[-/@_]?v?(\d+\.\d+\.\d+)\b", re.IGNORECASE)),
+    ("Moment", re.compile(r"\bmoment[-/@_]?v?(\d+\.\d+\.\d+)\b", re.IGNORECASE)),
+    ("Axios", re.compile(r"\baxios[-/@_]?v?(\d+\.\d+\.\d+)\b", re.IGNORECASE)),
+)
+
+_JS_LIB_BANNER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("jQuery", re.compile(r"jQuery\s+(?:JavaScript\s+Library\s+)?v?(\d+\.\d+\.\d+)", re.IGNORECASE)),
+    ("Bootstrap", re.compile(r"Bootstrap\s+v?(\d+\.\d+\.\d+)", re.IGNORECASE)),
+    ("Lodash", re.compile(r"@license\s+Lodash\s+v?(\d+\.\d+\.\d+)", re.IGNORECASE)),
+    ("Angular", re.compile(r"AngularJS\s+v?(\d+\.\d+\.\d+)", re.IGNORECASE)),
+    ("Moment", re.compile(r"moment\.js\s*(?:version\s*:)?\s*v?(\d+\.\d+\.\d+)", re.IGNORECASE)),
+    ("Axios", re.compile(r"axios\s+v?(\d+\.\d+\.\d+)", re.IGNORECASE)),
+)
+
+
+def _extract_js_libraries(js_url: str, js_text: str) -> list[str]:
+    """Identify versioned client-side JS libraries from URL filenames and header banners."""
+    libs: list[str] = []
+    seen: set[str] = set()
+    header_slice = js_text[:2048] if js_text else ""
+
+    for name, pattern in _JS_LIB_URL_PATTERNS:
+        m = pattern.search(js_url)
+        if m:
+            tag = f"{name}/{m.group(1)}"
+            if tag not in seen:
+                seen.add(tag)
+                libs.append(tag)
+
+    if header_slice:
+        for name, pattern in _JS_LIB_BANNER_PATTERNS:
+            m = pattern.search(header_slice)
+            if m:
+                tag = f"{name}/{m.group(1)}"
+                if tag not in seen:
+                    seen.add(tag)
+                    libs.append(tag)
+
+    return libs
+
 
 def _extract_js_endpoints(js_text: str) -> list[str]:
     """Extract unique API/application path candidates from JavaScript source."""
@@ -84,9 +128,23 @@ class JavaScriptDiscoveryAgent:
 
             seen_js: set[str] = set()
             seen_endpoints: set[str] = set()
+            seen_tech: set[str] = set()
             js_targets: list[tuple[str, str]] = []
             candidates: list[AssetCandidate] = []
             findings: list[ScanFinding] = []
+
+            def add_tech_libs(libs: list[str], source_url: str) -> None:
+                for lib_tag in libs:
+                    if lib_tag in seen_tech:
+                        continue
+                    seen_tech.add(lib_tag)
+                    candidates.append(
+                        AssetCandidate(
+                            value=lib_tag,
+                            asset_type="technology",
+                            metadata={"source_js": source_url, "url": source_url},
+                        )
+                    )
 
             def add_endpoints(paths: list[str], source_url: str) -> None:
                 for path in paths:
@@ -207,6 +265,7 @@ class JavaScriptDiscoveryAgent:
                             )
                         )
                         add_endpoints(extracted_paths, js_url)
+                        add_tech_libs(_extract_js_libraries(js_url, js_text), js_url)
 
                         # Check for exposed .js.map source map when JS body was fetched
                         if js_text:

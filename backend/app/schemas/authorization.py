@@ -78,6 +78,8 @@ class AuthorizationRequestResponse(BaseModel):
 
     id: str
     target_id: str
+    target_value: str | None = None
+    target_type: str | None = None
     status: AuthorizationStatus
     evidence_reference: str
     requested_scope: str

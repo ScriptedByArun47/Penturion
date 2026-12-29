@@ -208,3 +208,58 @@ def test_uses_streaming_for_response_size_enforcement():
 
     client.stream.assert_called_once()
     client.get.assert_not_called()
+
+
+def test_falls_back_to_passive_sources_when_crtsh_returns_502():
+    client = Mock()
+    configure_stream(client, make_response([], status_code=502))
+
+    def fake_get(url, **kwargs):
+        if "certspotter.com" in url:
+            return httpx.Response(
+                200,
+                json=[{"dns_names": ["api.example.com", "*.dev.example.com"]}],
+                request=httpx.Request("GET", url),
+            )
+        if "anubis" in url:
+            return httpx.Response(
+                200,
+                json=["staging.example.com"],
+                request=httpx.Request("GET", url),
+            )
+        return httpx.Response(
+            200,
+            text="portal.example.com,93.184.216.34\n",
+            request=httpx.Request("GET", url),
+        )
+
+    client.get.side_effect = fake_get
+
+    provider = CrtShSubdomainProvider(client=client, enable_fallbacks=True)
+    results = provider.discover(
+        root_domain="example.com",
+        timeout_seconds=20,
+        cancel_event=Event(),
+    )
+
+    assert results == [
+        "api.example.com",
+        "*.dev.example.com",
+        "staging.example.com",
+        "portal.example.com",
+    ]
+
+
+def test_returns_empty_list_when_crtsh_and_fallbacks_all_fail():
+    client = Mock()
+    configure_stream(client, make_response([], status_code=502))
+    client.get.side_effect = httpx.ConnectError("upstream down")
+
+    provider = CrtShSubdomainProvider(client=client, enable_fallbacks=True)
+    results = provider.discover(
+        root_domain="example.com",
+        timeout_seconds=20,
+        cancel_event=Event(),
+    )
+
+    assert results == []

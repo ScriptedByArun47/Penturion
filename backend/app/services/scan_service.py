@@ -3,6 +3,7 @@
 
 
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from uuid import uuid4
 
 from sqlalchemy import func, select, update
@@ -20,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 from collections.abc import Callable
 
+from app.config import settings
 from app.core.database import SessionLocal
 from app.scanners.heartbeat import ScanHeartbeatKeeper
 
@@ -310,12 +312,53 @@ def validate_scan_for_execution(
 
 
 
+def _scan_auth_path(scan_id: str) -> Path:
+    return Path(settings.data_dir) / "scan_auth" / f"{scan_id}.json"
+
+
+def _save_scan_auth(
+    scan_id: str,
+    auth_headers: dict[str, str] | None,
+    secondary_auth_headers: dict[str, str] | None,
+) -> None:
+    payload: dict[str, dict[str, str]] = {}
+    if auth_headers:
+        payload["auth_headers"] = {str(k): str(v) for k, v in auth_headers.items() if str(k).strip()}
+    if secondary_auth_headers:
+        payload["secondary_auth_headers"] = {
+            str(k): str(v) for k, v in secondary_auth_headers.items() if str(k).strip()
+        }
+    if not payload:
+        return
+    path = _scan_auth_path(scan_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def _load_scan_auth(scan_id: str) -> dict[str, dict[str, str]]:
+    path = _scan_auth_path(scan_id)
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+    finally:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def create_scan(
     db: Session,
     target_id: str,
     owner_id: str,
     authorization_request_id: str,
     scan_type: str = "web",
+    auth_headers: dict[str, str] | None = None,
+    secondary_auth_headers: dict[str, str] | None = None,
 ) -> Scan:
     """Create a queued scan only for an authorized target."""
 
@@ -348,19 +391,22 @@ def create_scan(
         db.rollback()
         raise
 
+    if auth_headers or secondary_auth_headers:
+        _save_scan_auth(scan.id, auth_headers, secondary_auth_headers)
+
     return scan
 
 def list_scans(
     db: Session,
     owner_id: str,
+    include_all: bool = False,
 ) -> list[Scan]:
-    """Return scans requested by the specified user."""
+    """Return scans requested by the specified user (or all for reviewers)."""
 
-    statement = (
-        select(Scan)
-        .where(Scan.requested_by == owner_id)
-        .order_by(Scan.created_at.desc())
-    )
+    statement = select(Scan)
+    if not include_all:
+        statement = statement.where(Scan.requested_by == owner_id)
+    statement = statement.order_by(Scan.created_at.desc())
 
     return list(db.scalars(statement).all())
 
@@ -369,13 +415,13 @@ def get_scan(
     db: Session,
     scan_id: str,
     owner_id: str,
+    include_all: bool = False,
 ) -> Scan | None:
-    """Return a scan only if it belongs to the specified user."""
+    """Return a scan if owned by the specified user (or any scan for reviewers)."""
 
-    statement = select(Scan).where(
-        Scan.id == scan_id,
-        Scan.requested_by == owner_id,
-    )
+    statement = select(Scan).where(Scan.id == scan_id)
+    if not include_all:
+        statement = statement.where(Scan.requested_by == owner_id)
 
     return db.scalars(statement).first()
 
@@ -704,11 +750,15 @@ def process_next_scan(
             validated_scan.requested_by,
         )
         request_limiter = TokenBucketRequestLimiter(requests_per_second=rps_limit)
+        scan_auth = _load_scan_auth(scan_id)
+        effective_auth = scan_auth.get("auth_headers") or target.auth_headers
+        effective_sec_auth = scan_auth.get("secondary_auth_headers")
         scan_limits_meta = {
             "requests_per_second": rps_limit,
             "http_timeout_seconds": http_timeout_sec,
             "retries": retry_limit,
-            **({"auth_headers": target.auth_headers} if target.auth_headers else {}),
+            **({"auth_headers": effective_auth} if effective_auth else {}),
+            **({"secondary_auth_headers": effective_sec_auth} if effective_sec_auth else {}),
         }
 
         # Capture target information before ending the read transaction.

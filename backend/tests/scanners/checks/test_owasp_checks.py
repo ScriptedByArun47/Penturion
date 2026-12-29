@@ -7,6 +7,7 @@ from threading import Event
 import httpx
 
 from app.scanners.agent_context import AgentExecutionContext, DiscoveredAsset
+from app.scanners.checks.cookie_security import CookieSecurityAgent
 from app.scanners.checks.secret_analysis import SecretAnalysisAgent
 from app.scanners.checks.security_headers import SecurityHeadersAgent
 from app.scanners.recon.javascript_discovery import JavaScriptDiscoveryAgent
@@ -155,3 +156,59 @@ def test_a09_extracts_inline_scripts_and_source_maps_into_a10():
     titles = {f.title for f in a10_res.findings}
     assert "GitHub Personal Access Token exposed in JavaScript asset" in titles
     assert "Stripe Live Secret Key exposed in JavaScript asset" in titles
+
+
+def test_a11_detects_x_forwarded_host_reflection():
+    def handler(req: httpx.Request) -> httpx.Response:
+        xfh = req.headers.get("X-Forwarded-Host")
+        if xfh:
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html"},
+                text=f'<link rel="canonical" href="https://{xfh}/">',
+            )
+        return httpx.Response(200, headers={"content-type": "text/html"}, text="<p>ok</p>")
+
+    result = SecurityHeadersAgent(
+        client_factory=client_factory_for(handler)
+    ).execute(make_context())
+
+    assert result.success is True
+    host_findings = [
+        f for f in result.findings if f.title == "Host header / X-Forwarded-Host reflection detected"
+    ]
+    assert len(host_findings) == 1
+    assert host_findings[0].severity == "medium"
+    assert host_findings[0].evidence["reflected_in"] == "body"
+
+
+def test_a15_correlates_weak_samesite_session_with_post_form_missing_csrf():
+    def handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers=[("Set-Cookie", "sessionid=abcd1234; Path=/; HttpOnly; Secure")],
+            text="ok",
+        )
+
+    post_form = DiscoveredAsset(
+        value="https://app.example.com/account/email",
+        asset_type="endpoint",
+        source_agent="A05",
+        discovered_at=datetime.now(timezone.utc),
+        scope_status="in_scope",
+        metadata={"method": "POST", "form_params": ["email"]},
+    )
+
+    result = CookieSecurityAgent(
+        client_factory=client_factory_for(handler)
+    ).execute(make_context(extra_assets=(post_form,)))
+
+    assert result.success is True
+    csrf_findings = [
+        f for f in result.findings if f.title == "State-changing POST form lacks CSRF protection"
+    ]
+    assert len(csrf_findings) == 1
+    assert csrf_findings[0].severity == "medium"
+    assert csrf_findings[0].evidence["weak_session_cookies"] == ["sessionid"]
+
+

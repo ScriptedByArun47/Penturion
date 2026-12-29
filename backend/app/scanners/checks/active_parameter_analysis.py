@@ -70,6 +70,60 @@ _DB_ERROR_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("SQLite error", re.compile(r"SQLite3::|unrecognized token:|near \".*\": syntax error", re.IGNORECASE)),
 )
 
+_SSTI_PROBES: tuple[tuple[str, str, str], ...] = (
+    ("{{73*191}}", "13943", "Jinja2/Twig/Handlebars"),
+    ("${73*191}", "13943", "EL/FreeMarker/Velocity"),
+)
+
+_FILE_PARAM_NAMES = {
+    "file",
+    "path",
+    "page",
+    "template",
+    "doc",
+    "document",
+    "view",
+    "include",
+    "dir",
+    "folder",
+    "filename",
+    "load",
+}
+
+_TRAVERSAL_PROBES: tuple[tuple[str, re.Pattern[str], str], ...] = (
+    ("../../../../etc/passwd", re.compile(r"root:[^:\n]*:0:0:"), "/etc/passwd"),
+    ("..\\..\\..\\..\\windows\\win.ini", re.compile(r"\[fonts\]|\[extensions\]", re.IGNORECASE), "win.ini"),
+)
+
+_SSRF_PARAM_NAMES = {
+    "url",
+    "uri",
+    "fetch",
+    "webhook",
+    "callback",
+    "endpoint",
+    "target",
+    "src",
+    "img",
+    "image",
+    "feed",
+    "proxy",
+    "dest",
+    "destination",
+}
+
+_SSRF_CANARY_URL = "https://penturion-ssrf.invalid/probe"
+_SSRF_ERROR_RE = re.compile(
+    r"(?:penturion-ssrf\.invalid|getaddrinfo|NXDOMAIN|Name or service not known|"
+    r"Failed to connect to|Connection refused|nodename nor servname|ECONNREFUSED|ENOTFOUND)",
+    re.IGNORECASE,
+)
+
+_PATH_ID_RE = re.compile(
+    r"(?:/\d+|/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:/|$)",
+    re.IGNORECASE,
+)
+
 
 def _replace_query_param(url: str, key: str, new_value: str) -> str:
     parsed = urlsplit(url)
@@ -128,8 +182,8 @@ class ActiveParameterAnalysisAgent:
 
         return urls
 
-    def _collect_post_forms(self, context: AgentExecutionContext) -> list[tuple[str, list[str]]]:
-        forms: list[tuple[str, list[str]]] = []
+    def _collect_post_forms(self, context: AgentExecutionContext) -> list[tuple[str, list[str], bool]]:
+        forms: list[tuple[str, list[str], bool]] = []
         seen: set[str] = set()
         for asset in context.discovered_assets:
             if asset.scope_status not in (None, "in_scope"):
@@ -138,7 +192,7 @@ class ActiveParameterAnalysisAgent:
                 continue
             method = str(asset.metadata.get("method") or "GET").upper()
             raw_params = asset.metadata.get("form_params")
-            if method != "POST" or not isinstance(raw_params, list) or not raw_params:
+            if method not in {"POST", "PUT", "PATCH"} or not isinstance(raw_params, list) or not raw_params:
                 continue
             lower_path = urlsplit(asset.value).path.lower()
             if any(frag in lower_path for frag in _SKIP_PATH_FRAGMENTS):
@@ -155,10 +209,43 @@ class ActiveParameterAnalysisAgent:
                 seen.add(asset.value)
                 params = [str(p) for p in raw_params if isinstance(p, str) and p.strip()][: self._max_params_per_url]
                 if params:
-                    forms.append((asset.value, params))
+                    is_json = bool(
+                        asset.metadata.get("openapi_path")
+                        or asset.metadata.get("content_type") == "application/json"
+                    )
+                    forms.append((asset.value, params, is_json))
                     if len(forms) >= self._max_endpoints:
                         break
         return forms
+
+    def _collect_path_idor_urls(self, context: AgentExecutionContext, already_seen: set[str]) -> list[str]:
+        urls: list[str] = []
+        seen = set(already_seen)
+        for asset in context.discovered_assets:
+            if asset.scope_status not in (None, "in_scope"):
+                continue
+            if asset.asset_type not in {"endpoint", "url"}:
+                continue
+            parsed = urlsplit(asset.value)
+            if parsed.query or not _PATH_ID_RE.search(parsed.path):
+                continue
+            lower_path = parsed.path.lower()
+            if any(frag in lower_path for frag in _SKIP_PATH_FRAGMENTS):
+                continue
+            try:
+                validate_target_in_scope(
+                    asset.value,
+                    context.authorized_value,
+                    context.target_type,
+                )
+            except ScopeValidationError:
+                continue
+            if asset.value not in seen:
+                seen.add(asset.value)
+                urls.append(asset.value)
+                if len(urls) >= self._max_endpoints:
+                    break
+        return urls
 
     def _run_nuclei_dast(
         self,
@@ -221,7 +308,8 @@ class ActiveParameterAnalysisAgent:
         try:
             urls = self._collect_parameterized_urls(context)
             post_forms = self._collect_post_forms(context)
-            if not urls and not post_forms:
+            path_idor_urls = self._collect_path_idor_urls(context, set(urls))
+            if not urls and not post_forms and not path_idor_urls:
                 return AgentResult(agent_id=self.agent_id, success=True)
 
             raw_auth = context.metadata.get("auth_headers")
@@ -343,7 +431,7 @@ class ActiveParameterAnalysisAgent:
                             finally:
                                 context.request_limiter.release(hostname)
 
-                    for param_name, _ in params:
+                    for param_name, param_value in params:
                         if context.cancel_event.is_set():
                             raise AgentExecutionCancelled("Active parameter analysis was cancelled.")
                         if time.monotonic() >= deadline:
@@ -482,8 +570,209 @@ class ActiveParameterAnalysisAgent:
                             finally:
                                 context.request_limiter.release(hostname)
 
-                # 3. POST form parameter testing (discovered by A05)
-                for form_url, form_params in post_forms:
+                        # D) Boolean-differential blind SQLi check (when no DB error was already flagged)
+                        already_sqli = any(
+                            k[0] == parsed.path and k[1] == param_name and k[2].startswith("db_error:")
+                            for k in seen_findings
+                        )
+                        if not already_sqli and baseline_resp.status_code == 200 and param_value:
+                            if param_value.isdigit():
+                                true_val = f"{param_value} AND 1=1"
+                                false_val = f"{param_value} AND 1=2"
+                            else:
+                                true_val = f"{param_value}' AND '1'='1"
+                                false_val = f"{param_value}' AND '1'='2"
+                            true_url = _replace_query_param(base_url, param_name, true_val)
+                            false_url = _replace_query_param(base_url, param_name, false_val)
+
+                            true_resp: httpx.Response | None = None
+                            false_resp: httpx.Response | None = None
+                            if context.request_limiter.acquire(hostname, timeout=per_request_timeout):
+                                try:
+                                    true_resp = client.get(true_url, headers=auth_headers, follow_redirects=False)
+                                except httpx.HTTPError:
+                                    true_resp = None
+                                finally:
+                                    context.request_limiter.release(hostname)
+
+                            if true_resp is not None and context.request_limiter.acquire(hostname, timeout=per_request_timeout):
+                                try:
+                                    false_resp = client.get(false_url, headers=auth_headers, follow_redirects=False)
+                                except httpx.HTTPError:
+                                    false_resp = None
+                                finally:
+                                    context.request_limiter.release(hostname)
+
+                            if true_resp is not None and false_resp is not None:
+                                t_body = true_resp.text or ""
+                                f_body = false_resp.text or ""
+                                base_len = len(baseline_body)
+                                t_close = (
+                                    true_resp.status_code == 200
+                                    and abs(len(t_body) - base_len) <= max(32, int(base_len * 0.1))
+                                )
+                                f_differs = (
+                                    false_resp.status_code != true_resp.status_code
+                                    or abs(len(f_body) - len(t_body)) > max(40, int(len(t_body) * 0.2))
+                                )
+                                if t_close and f_differs and t_body != f_body:
+                                    key = (parsed.path, param_name, "blind_sqli_boolean")
+                                    if key not in seen_findings:
+                                        seen_findings.add(key)
+                                        findings.append(
+                                            ScanFinding(
+                                                title=f"Potential boolean-based blind SQLi in '{param_name}'",
+                                                severity="high",
+                                                description=(
+                                                    f"Parameter '{param_name}' produced a baseline-matching response for a "
+                                                    "TRUE SQL condition and a divergent response for a FALSE condition."
+                                                ),
+                                                evidence={
+                                                    "url": true_url,
+                                                    "false_url": false_url,
+                                                    "parameter": param_name,
+                                                    "baseline_length": base_len,
+                                                    "true_status": true_resp.status_code,
+                                                    "true_length": len(t_body),
+                                                    "false_status": false_resp.status_code,
+                                                    "false_length": len(f_body),
+                                                    "confidence": "medium",
+                                                    "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+                                                },
+                                                remediation=(
+                                                    "Use parameterized queries / prepared statements for all SQL inputs."
+                                                ),
+                                            )
+                                        )
+
+                        # E) Server-Side Template Injection (SSTI) arithmetic probe
+                        for probe_expr, expected_val, engine_hint in _SSTI_PROBES:
+                            ssti_url = _replace_query_param(base_url, param_name, probe_expr)
+                            if context.request_limiter.acquire(hostname, timeout=per_request_timeout):
+                                try:
+                                    ssti_resp = client.get(ssti_url, headers=auth_headers, follow_redirects=False)
+                                    ssti_body = ssti_resp.text or ""
+                                    if (
+                                        expected_val in ssti_body
+                                        and expected_val not in baseline_body
+                                        and "73*191" not in ssti_body
+                                    ):
+                                        key = (parsed.path, param_name, "ssti")
+                                        if key not in seen_findings:
+                                            seen_findings.add(key)
+                                            findings.append(
+                                                ScanFinding(
+                                                    title=f"Potential Server-Side Template Injection (SSTI) in '{param_name}'",
+                                                    severity="critical",
+                                                    description=(
+                                                        f"The arithmetic template payload '{probe_expr}' in '{param_name}' "
+                                                        f"was evaluated to '{expected_val}' ({engine_hint})."
+                                                    ),
+                                                    evidence={
+                                                        "url": ssti_url,
+                                                        "parameter": param_name,
+                                                        "probe": probe_expr,
+                                                        "evaluated_output": expected_val,
+                                                        "engine_hint": engine_hint,
+                                                        "http_status": ssti_resp.status_code,
+                                                        "confidence": "high",
+                                                        "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H",
+                                                    },
+                                                    remediation=(
+                                                        "Never pass unsanitized user input into template strings; "
+                                                        "use sandboxed templates and pass user data strictly as context variables."
+                                                    ),
+                                                )
+                                            )
+                                        break
+                                except httpx.HTTPError:
+                                    pass
+                                finally:
+                                    context.request_limiter.release(hostname)
+
+                        # F) Path traversal probe on file/path-like parameters
+                        if param_name.lower() in _FILE_PARAM_NAMES:
+                            for payload, pattern, target_file in _TRAVERSAL_PROBES:
+                                trav_url = _replace_query_param(base_url, param_name, payload)
+                                if context.request_limiter.acquire(hostname, timeout=per_request_timeout):
+                                    try:
+                                        t_resp = client.get(trav_url, headers=auth_headers, follow_redirects=False)
+                                        t_body = t_resp.text or ""
+                                        if pattern.search(t_body) and not pattern.search(baseline_body):
+                                            key = (parsed.path, param_name, "path_traversal")
+                                            if key not in seen_findings:
+                                                seen_findings.add(key)
+                                                findings.append(
+                                                    ScanFinding(
+                                                        title=f"Path traversal / arbitrary file read via '{param_name}'",
+                                                        severity="high",
+                                                        description=(
+                                                            f"Parameter '{param_name}' allowed reading '{target_file}' "
+                                                            "via directory traversal sequences."
+                                                        ),
+                                                        evidence={
+                                                            "url": trav_url,
+                                                            "parameter": param_name,
+                                                            "payload": payload,
+                                                            "matched_file": target_file,
+                                                            "http_status": t_resp.status_code,
+                                                            "confidence": "high",
+                                                            "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+                                                        },
+                                                        remediation=(
+                                                            "Validate file paths against an explicit allowlist or resolve "
+                                                            "canonical paths within a confined base directory."
+                                                        ),
+                                                    )
+                                                )
+                                            break
+                                    except httpx.HTTPError:
+                                        pass
+                                    finally:
+                                        context.request_limiter.release(hostname)
+
+                        # G) SSRF-candidate outbound fetch error probe
+                        if param_name.lower() in _SSRF_PARAM_NAMES:
+                            ssrf_url = _replace_query_param(base_url, param_name, _SSRF_CANARY_URL)
+                            if context.request_limiter.acquire(hostname, timeout=per_request_timeout):
+                                try:
+                                    ssrf_resp = client.get(ssrf_url, headers=auth_headers, follow_redirects=False)
+                                    ssrf_body = ssrf_resp.text or ""
+                                    m = _SSRF_ERROR_RE.search(ssrf_body)
+                                    if m and not _SSRF_ERROR_RE.search(baseline_body):
+                                        key = (parsed.path, param_name, "ssrf_candidate")
+                                        if key not in seen_findings:
+                                            seen_findings.add(key)
+                                            findings.append(
+                                                ScanFinding(
+                                                    title=f"Potential SSRF via '{param_name}' parameter",
+                                                    severity="high",
+                                                    description=(
+                                                        f"Supplying an external URL to '{param_name}' triggered an "
+                                                        f"outbound connection/DNS error ('{m.group(0)}'), indicating server-side fetching."
+                                                    ),
+                                                    evidence={
+                                                        "url": ssrf_url,
+                                                        "parameter": param_name,
+                                                        "canary_url": _SSRF_CANARY_URL,
+                                                        "matched_indicator": m.group(0),
+                                                        "http_status": ssrf_resp.status_code,
+                                                        "confidence": "high",
+                                                        "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:L/A:N",
+                                                    },
+                                                    remediation=(
+                                                        "Validate user-supplied URLs against an explicit allowlist of "
+                                                        "schemes and hostnames, and block private/loopback/link-local IP ranges."
+                                                    ),
+                                                )
+                                            )
+                                except httpx.HTTPError:
+                                    pass
+                                finally:
+                                    context.request_limiter.release(hostname)
+
+                # 3. POST form & JSON API body parameter testing (discovered by A05 / A08 OpenAPI)
+                for form_url, form_params, is_json in post_forms:
                     if context.cancel_event.is_set():
                         raise AgentExecutionCancelled("Active parameter analysis was cancelled.")
                     if time.monotonic() >= deadline:
@@ -497,7 +786,8 @@ class ActiveParameterAnalysisAgent:
                     try:
                         base_post = client.post(
                             form_url,
-                            data=base_data,
+                            json=base_data if is_json else None,
+                            data=None if is_json else base_data,
                             headers=auth_headers,
                             follow_redirects=False,
                         )
@@ -518,7 +808,8 @@ class ActiveParameterAnalysisAgent:
                             try:
                                 xp = client.post(
                                     form_url,
-                                    data=refl_data,
+                                    json=refl_data if is_json else None,
+                                    data=None if is_json else refl_data,
                                     headers=auth_headers,
                                     follow_redirects=False,
                                 )
@@ -562,7 +853,8 @@ class ActiveParameterAnalysisAgent:
                             try:
                                 sp = client.post(
                                     form_url,
-                                    data=sqli_data,
+                                    json=sqli_data if is_json else None,
+                                    data=None if is_json else sqli_data,
                                     headers=auth_headers,
                                     follow_redirects=False,
                                 )
@@ -596,6 +888,68 @@ class ActiveParameterAnalysisAgent:
                                 pass
                             finally:
                                 context.request_limiter.release(hostname)
+
+                # 4. Path-segment IDOR checks (e.g. /api/orders/42 without query string)
+                if auth_headers and sec_auth_headers:
+                    for path_url in path_idor_urls:
+                        if context.cancel_event.is_set():
+                            raise AgentExecutionCancelled("Active parameter analysis was cancelled.")
+                        if time.monotonic() >= deadline:
+                            break
+                        parsed = urlsplit(path_url)
+                        hostname = parsed.hostname or ""
+                        if not context.request_limiter.acquire(hostname, timeout=per_request_timeout):
+                            continue
+                        try:
+                            prim_resp = client.get(path_url, headers=auth_headers, follow_redirects=False)
+                        except httpx.HTTPError:
+                            continue
+                        finally:
+                            context.request_limiter.release(hostname)
+
+                        if prim_resp.status_code != 200 or not prim_resp.text:
+                            continue
+
+                        if not context.request_limiter.acquire(hostname, timeout=per_request_timeout):
+                            continue
+                        try:
+                            sec_resp = client.get(path_url, headers=sec_auth_headers, follow_redirects=False)
+                            unauth_resp = client.get(path_url, follow_redirects=False)
+                            if (
+                                sec_resp.status_code == 200
+                                and unauth_resp.status_code in {401, 403}
+                                and sec_resp.text == prim_resp.text
+                            ):
+                                key = (parsed.path, "path_idor", "two_user")
+                                if key not in seen_findings:
+                                    seen_findings.add(key)
+                                    findings.append(
+                                        ScanFinding(
+                                            title="Potential IDOR / Broken Access Control on path resource",
+                                            severity="high",
+                                            description=(
+                                                "An authenticated REST path containing a resource identifier returned the "
+                                                "same protected resource to a secondary user session while rejecting unauthenticated requests."
+                                            ),
+                                            evidence={
+                                                "url": path_url,
+                                                "primary_status": prim_resp.status_code,
+                                                "secondary_status": sec_resp.status_code,
+                                                "unauthenticated_status": unauth_resp.status_code,
+                                                "confidence": "medium",
+                                                "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N",
+                                            },
+                                            remediation=(
+                                                "Enforce object-level authorization checks verifying that the "
+                                                "authenticated user owns or is permitted to access the requested resource ID."
+                                            ),
+                                        )
+                                    )
+                        except httpx.HTTPError:
+                            pass
+                        finally:
+                            context.request_limiter.release(hostname)
+
             finally:
                 client.close()
 

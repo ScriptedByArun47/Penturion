@@ -8,6 +8,49 @@ from urllib.parse import urlsplit
 
 import httpx
 
+_SENSITIVE_HEADERS = {"authorization", "cookie", "x-api-key", "x-auth-token"}
+
+
+def format_http_exchange(
+    response: httpx.Response,
+    *,
+    max_body_chars: int = 800,
+) -> tuple[str, str]:
+    """Format a safe, redacted (http_request, http_response) transcript pair."""
+    req = response.request
+    parsed = urlsplit(str(req.url))
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+
+    req_lines = [f"{req.method} {path} HTTP/1.1", f"Host: {parsed.netloc}"]
+    for k, v in req.headers.items():
+        if k.lower() == "host":
+            continue
+        val = "[REDACTED]" if k.lower() in _SENSITIVE_HEADERS else v
+        req_lines.append(f"{k}: {val}")
+
+    if req.content:
+        try:
+            req_body = req.content.decode("utf-8", errors="replace")[:400]
+        except Exception:
+            req_body = ""
+        if req_body:
+            req_lines.append("")
+            req_lines.append(req_body)
+
+    resp_lines = [f"HTTP/1.1 {response.status_code} {response.reason_phrase}".strip()]
+    for k, v in list(response.headers.items())[:15]:
+        val = "[REDACTED]" if k.lower() == "set-cookie" else v
+        resp_lines.append(f"{k}: {val}")
+
+    body_text = (response.text or "")[:max_body_chars].strip()
+    if body_text:
+        resp_lines.append("")
+        resp_lines.append(body_text)
+
+    return "\n".join(req_lines), "\n".join(resp_lines)
+
 from app.scanners.agent_context import AgentExecutionContext
 from app.scanners.executor import AgentExecutionCancelled
 from app.scanners.scope import (

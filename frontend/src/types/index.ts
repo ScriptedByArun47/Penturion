@@ -56,6 +56,8 @@ export interface TargetUpdate {
 export interface AuthorizationRequest {
   id: string;
   target_id: string;
+  target_value?: string | null;
+  target_type?: string | null;
   status: AuthorizationStatus;
   evidence_reference: string;
   requested_scope: string;
@@ -99,6 +101,8 @@ export interface ScanCreate {
   target_id: string;
   authorization_request_id: string;
   scan_type?: "web" | "full";
+  auth_headers?: Record<string, string>;
+  secondary_auth_headers?: Record<string, string>;
 }
 
 export interface AgentExecution {

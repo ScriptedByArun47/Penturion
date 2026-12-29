@@ -568,3 +568,94 @@ def test_revoking_one_approval_preserves_another(
     )
 
     assert target_response.json()["authorization_status"] == "revoked"
+
+
+def test_reviewer_can_list_and_view_other_users_authorization_requests(client):
+    from app.core.database import get_db
+    from app.models.project import Project
+    from app.models.target import Target
+
+    db_gen = app.dependency_overrides[get_db]()
+    db = next(db_gen)
+    try:
+        owner = User(
+            email="requester-user@example.com",
+            password_hash="test-only-not-a-real-password-hash",
+            role="user",
+            is_active=True,
+        )
+        other_user = User(
+            email="other-user@example.com",
+            password_hash="test-only-not-a-real-password-hash",
+            role="user",
+            is_active=True,
+        )
+        reviewer = User(
+            email="queue-reviewer@example.com",
+            password_hash="test-only-not-a-real-password-hash",
+            role="reviewer",
+            is_active=True,
+        )
+        db.add_all([owner, other_user, reviewer])
+        db.flush()
+
+        project = Project(name="Client App", owner_id=owner.id)
+        db.add(project)
+        db.flush()
+
+        target = Target(
+            project_id=project.id,
+            value="client.example.com",
+            target_type="domain",
+            authorization_status="pending",
+        )
+        db.add(target)
+        db.commit()
+        db.refresh(target)
+
+        owner_token = create_access_token(owner.id)
+        other_token = create_access_token(other_user.id)
+        reviewer_token = create_access_token(reviewer.id)
+        target_id = target.id
+    finally:
+        db_gen.close()
+
+    create_res = client.post(
+        "/api/v1/authorization-requests",
+        headers={"Authorization": f"Bearer {owner_token}"},
+        json={
+            "target_id": target_id,
+            "evidence_reference": "signed-loa.pdf",
+            "requested_scope": '["client.example.com"]',
+            "requested_by": "requester-user@example.com",
+        },
+    )
+    assert create_res.status_code == 201
+    req_id = create_res.json()["id"]
+
+    # Regular unrelated user cannot list or view owner's request.
+    other_list = client.get(
+        "/api/v1/authorization-requests",
+        headers={"Authorization": f"Bearer {other_token}"},
+    )
+    assert other_list.status_code == 200
+    assert other_list.json() == []
+
+    # Reviewer sees the pending request with target_value populated.
+    rev_list = client.get(
+        "/api/v1/authorization-requests",
+        headers={"Authorization": f"Bearer {reviewer_token}"},
+    )
+    assert rev_list.status_code == 200
+    items = rev_list.json()
+    assert len(items) == 1
+    assert items[0]["id"] == req_id
+    assert items[0]["target_value"] == "client.example.com"
+    assert items[0]["target_type"] == "domain"
+
+    rev_get = client.get(
+        f"/api/v1/authorization-requests/{req_id}",
+        headers={"Authorization": f"Bearer {reviewer_token}"},
+    )
+    assert rev_get.status_code == 200
+    assert rev_get.json()["target_value"] == "client.example.com"
