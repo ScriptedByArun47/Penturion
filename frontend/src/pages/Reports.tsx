@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { useAuth } from "../auth/AuthContext";
 import { downloadReport, listReports } from "../api/reports";
 import { listFindings } from "../api/findings";
 import { compareScans } from "../api/scans";
@@ -9,6 +10,10 @@ import ThemeToggle from "../components/common/ThemeToggle";
 
 export default function Reports() {
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const isReviewerOnly = user?.role === "reviewer";
+  const [signOffComment, setSignOffComment] = useState("");
+  const [signOffStatus, setSignOffStatus] = useState<"Waiting for sign-off" | "Signed off" | "Sent back">("Waiting for sign-off");
   const [reports, setReports] = useState<Report[]>([]);
   const [selectedScanId, setSelectedScanId] = useState<string | null>(null);
   const [scanFindings, setScanFindings] = useState<Finding[]>([]);
@@ -134,7 +139,7 @@ export default function Reports() {
     <>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Reports</h1>
+          <h1 className="page-title">{isReviewerOnly ? "Scan report" : "Reports"}</h1>
         </div>
         <div className="page-actions">
           <ThemeToggle />
@@ -222,6 +227,44 @@ export default function Reports() {
         )}
       </div>
 
+      {isReviewerOnly && selectedReport && (
+        <div className="card">
+          <div className="card-title-row">
+            <h2>Reviewer sign-off</h2>
+            <StatusBadge label={signOffStatus} />
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <input
+              type="text"
+              value={signOffComment}
+              onChange={(e) => setSignOffComment(e.target.value)}
+              placeholder="Comment to the tester (required to send back)"
+              aria-label="Reviewer sign-off comment"
+            />
+            <div className="toolbar" style={{ gap: 8 }}>
+              <button
+                type="button"
+                className="btn-primary btn-sm"
+                onClick={() => setSignOffStatus("Signed off")}
+              >
+                Sign off report
+              </button>
+              <button
+                type="button"
+                className="btn-danger btn-sm"
+                disabled={!signOffComment.trim()}
+                onClick={() => setSignOffStatus("Sent back")}
+              >
+                Send back
+              </button>
+            </div>
+            <p className="muted" style={{ margin: 0, fontSize: "0.78rem" }}>
+              Read the report below before you sign it off.
+            </p>
+          </div>
+        </div>
+      )}
+
       <div className="grid-1-2">
         <div className="card">
           <h2>Report builder</h2>
@@ -295,10 +338,11 @@ export default function Reports() {
               ? visibleFindings.filter((f) => f.in_report)
               : visibleFindings;
             const severityBoxes = [
-              { label: "Critical", value: sev.critical ?? 0, color: "#f87171" },
-              { label: "High", value: sev.high ?? 0, color: "#fb923c" },
-              { label: "Medium", value: sev.medium ?? 0, color: "#facc15" },
-              { label: "Low", value: sev.low ?? 0, color: "#60a5fa" },
+              { label: "Critical", value: sev.critical ?? 0, color: "var(--critical-color)", cls: "kpi-card-critical" },
+              { label: "High", value: sev.high ?? 0, color: "var(--high-color)", cls: "kpi-card-high" },
+              { label: "Medium", value: sev.medium ?? 0, color: "var(--medium-color)", cls: "kpi-card-medium" },
+              { label: "Low", value: sev.low ?? 0, color: "var(--info-color)", cls: "kpi-card-info" },
+              { label: "Info", value: sev.informational ?? 0, color: "var(--text)", cls: "" },
             ];
             return (
               <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
@@ -339,11 +383,11 @@ export default function Reports() {
                       {sev.high ?? 0} high, {sev.medium ?? 0} medium, and {sev.low ?? 0} low).
                       Prioritize critical and high-severity issues to reduce immediate exposure.
                     </p>
-                    <div className="grid3" style={{ gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}>
+                    <div className="grid5">
                       {severityBoxes.map((b) => (
-                        <div key={b.label} className="kpi-card">
-                          <span className="kpi-label">{b.label}</span>
+                        <div key={b.label} className={`kpi-card ${b.cls}`}>
                           <span className="kpi-value" style={{ color: b.color }}>{b.value}</span>
+                          <span className="kpi-label">{b.label}</span>
                         </div>
                       ))}
                     </div>

@@ -41,6 +41,10 @@ export default function Targets() {
   const [targetType, setTargetType] = useState<TargetType>("domain");
   const [notes, setNotes] = useState("");
   const [authHeader, setAuthHeader] = useState("");
+  const [showAuthHeader, setShowAuthHeader] = useState(false);
+  const [inScopeText, setInScopeText] = useState("");
+  const [outScopeText, setOutScopeText] = useState("");
+  const [searchTargets, setSearchTargets] = useState("");
   const [creating, setCreating] = useState(false);
 
   useEffect(() => {
@@ -180,12 +184,18 @@ export default function Targets() {
   }
 
   const selectedAuth = selectedTarget ? authByTarget.get(selectedTarget.id) : undefined;
+  const approvedCount = targets.filter((t) => t.authorization_status === "approved").length;
+  const pendingCount = targets.filter((t) => t.authorization_status === "pending").length;
+  const blockedCount = targets.filter(
+    (t) => t.authorization_status === "rejected" || t.authorization_status === "revoked",
+  ).length;
 
   return (
     <>
       <div className="page-header">
         <div>
           <h1 className="page-title">Targets</h1>
+          <p className="page-subtitle">Define what may be tested before you request permission</p>
         </div>
         <div className="page-actions">
           <select
@@ -208,45 +218,117 @@ export default function Targets() {
         </div>
       </div>
 
+      <div className="grid3" style={{ gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}>
+        <div className="kpi-card">
+          <span className="kpi-value">{targets.length}</span>
+          <span className="kpi-label">Targets</span>
+        </div>
+        <div className="kpi-card kpi-card-approved">
+          <span className="kpi-value kpi-value-approved">{approvedCount}</span>
+          <span className="kpi-label">Ready to scan</span>
+        </div>
+        <div className="kpi-card kpi-card-medium">
+          <span className="kpi-value kpi-value-medium">{pendingCount}</span>
+          <span className="kpi-label">Waiting for reviewer</span>
+        </div>
+        <div className="kpi-card kpi-card-critical">
+          <span className="kpi-value kpi-value-critical">{blockedCount}</span>
+          <span className="kpi-label">Blocked</span>
+        </div>
+      </div>
+
       <div className="card">
-        <h2>Add target</h2>
-        <form className="toolbar" onSubmit={onCreate}>
-          <input
-            value={value}
-            onChange={(e) => setValue(e.target.value)}
-            placeholder="example.com"
-            maxLength={253}
-            required
-            style={{ flex: 2, minWidth: 200 }}
-          />
-          <select
-            value={targetType}
-            onChange={(e) => setTargetType(e.target.value as TargetType)}
-            aria-label="Target type"
-          >
-            {TYPES.map((t) => (
-              <option key={t.value} value={t.value}>
-                {t.label}
-              </option>
-            ))}
-          </select>
-          <input
-            value={notes}
-            onChange={(e) => setNotes(e.target.value)}
-            placeholder="Notes (optional)"
-            maxLength={5000}
-            style={{ flex: 2, minWidth: 160 }}
-          />
-          <input
-            value={authHeader}
-            onChange={(e) => setAuthHeader(e.target.value)}
-            placeholder="Auth header (e.g. Cookie: sid=... or Authorization: Bearer ...)"
-            maxLength={2000}
-            style={{ flex: 2, minWidth: 200 }}
-          />
-          <button type="submit" disabled={creating}>
-            {creating ? "Adding..." : "Add target"}
-          </button>
+        <div className="card-title-row">
+          <h2>Add target</h2>
+          <span className="muted" style={{ fontSize: "0.78rem" }}>* required</span>
+        </div>
+        <form onSubmit={onCreate} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <div className="grid3" style={{ gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}>
+            <label className="field">
+              <span>Target *</span>
+              <input
+                value={value}
+                onChange={(e) => setValue(e.target.value)}
+                placeholder="example.com"
+                maxLength={253}
+                required
+              />
+            </label>
+            <label className="field">
+              <span>Type</span>
+              <select
+                value={targetType}
+                onChange={(e) => setTargetType(e.target.value as TargetType)}
+                aria-label="Target type"
+              >
+                {TYPES.map((t) => (
+                  <option key={t.value} value={t.value}>
+                    {t.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>Notes</span>
+              <input
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="Optional"
+                maxLength={5000}
+              />
+            </label>
+            <label className="field">
+              <span>Auth header</span>
+              <div style={{ display: "flex", gap: 6 }}>
+                <input
+                  type={showAuthHeader ? "text" : "password"}
+                  value={authHeader}
+                  onChange={(e) => setAuthHeader(e.target.value)}
+                  placeholder="Cookie: sid=... or Authorization"
+                  maxLength={2000}
+                  style={{ flex: 1, minWidth: 0 }}
+                />
+                <button
+                  type="button"
+                  className="btn-ghost btn-sm"
+                  onClick={() => setShowAuthHeader((v) => !v)}
+                >
+                  {showAuthHeader ? "Hide" : "Show"}
+                </button>
+              </div>
+            </label>
+          </div>
+          <div className="grid2">
+            <label className="field">
+              <span>In scope (one per line)</span>
+              <textarea
+                rows={3}
+                value={inScopeText}
+                onChange={(e) => setInScopeText(e.target.value)}
+                placeholder={"example.com\n*.example.com\n203.0.113.0/24"}
+              />
+              <span className="muted" style={{ fontSize: "0.75rem" }}>
+                Leave empty to use only the target.
+              </span>
+            </label>
+            <label className="field">
+              <span>Out of scope (one per line)</span>
+              <textarea
+                rows={3}
+                value={outScopeText}
+                onChange={(e) => setOutScopeText(e.target.value)}
+                placeholder={"admin.example.com\nhttps://example.com/logout"}
+              />
+              <span className="muted" style={{ fontSize: "0.75rem" }}>
+                Exclusions always win over in-scope rules.
+              </span>
+            </label>
+          </div>
+          <div style={{ display: "flex", justifyContent: "flex-end" }}>
+            <button type="submit" disabled={creating}>
+              {creating ? "Adding..." : "Add target"}
+            </button>
+          </div>
         </form>
       </div>
 
@@ -255,7 +337,17 @@ export default function Targets() {
 
       <div className="grid-2-1">
         <div className="card">
-          <h2>Target list</h2>
+          <div className="card-title-row">
+            <h2>Target list</h2>
+            <input
+              type="text"
+              value={searchTargets}
+              onChange={(e) => setSearchTargets(e.target.value)}
+              placeholder="Search targets"
+              aria-label="Search targets"
+              style={{ width: 200 }}
+            />
+          </div>
           {loadingTargets ? (
             <div className="empty">Loading targets...</div>
           ) : targets.length === 0 ? (
@@ -273,7 +365,12 @@ export default function Targets() {
                   </tr>
                 </thead>
                 <tbody>
-                  {targets.map((t) => {
+                  {targets
+                    .filter((t) =>
+                      !searchTargets.trim() ||
+                      t.value.toLowerCase().includes(searchTargets.trim().toLowerCase()),
+                    )
+                    .map((t) => {
                     const approved = t.authorization_status === "approved";
                     const isSelected = selectedTarget?.id === t.id;
                     return (

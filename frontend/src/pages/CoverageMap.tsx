@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { getScanCoverage, listScans } from "../api/scans";
+import { useAuth } from "../auth/AuthContext";
 import ThemeToggle from "../components/common/ThemeToggle";
 import StatusBadge from "../components/common/StatusBadge";
 import type { CoverageHostCell, Scan, ScanCoverageResponse } from "../types";
@@ -10,37 +11,54 @@ const CELL_STYLE: Record<
   { symbol: string; bg: string; color: string; border: string; label: string }
 > = {
   tested: {
-    symbol: "✓",
-    bg: "rgba(34, 197, 94, 0.12)",
-    color: "#22c55e",
-    border: "rgba(34, 197, 94, 0.32)",
-    label: "Tested",
+    symbol: "●",
+    bg: "var(--cov-success-bg)",
+    color: "var(--cov-success)",
+    border: "none",
+    label: "Clear",
   },
   findings: {
     symbol: "!",
-    bg: "rgba(249, 115, 22, 0.14)",
-    color: "#fb923c",
-    border: "rgba(249, 115, 22, 0.38)",
+    bg: "var(--cov-findings-bg)",
+    color: "var(--cov-findings-color)",
+    border: "1px solid var(--cov-findings-border)",
     label: "Findings",
   },
   failed: {
     symbol: "✕",
-    bg: "rgba(239, 68, 68, 0.14)",
-    color: "#f87171",
-    border: "rgba(239, 68, 68, 0.38)",
+    bg: "var(--cov-failed-bg)",
+    color: "var(--cov-failed-color)",
+    border: "2px solid var(--cov-failed-border)",
     label: "Failed",
   },
   skipped: {
     symbol: "–",
-    bg: "var(--panel-subtle)",
-    color: "var(--muted)",
-    border: "var(--line)",
+    bg: "var(--cov-skipped-bg)",
+    color: "var(--cov-skipped-color)",
+    border: "1px dashed var(--cov-skipped-border)",
     label: "Skipped",
   },
 };
 
+function formatCellText(cell: CoverageHostCell): string {
+  switch (cell.status) {
+    case "tested":
+      return "Clear";
+    case "findings":
+      return cell.findings_count === 1
+        ? "! 1 finding"
+        : `! ${cell.findings_count} findings`;
+    case "failed":
+      return "✕ Failed";
+    case "skipped":
+      return "– Skipped";
+  }
+}
+
 export default function CoverageMap() {
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const isReviewerOnly = user?.role === "reviewer";
   const [searchParams] = useSearchParams();
   const requestedScanId = searchParams.get("scan");
 
@@ -192,7 +210,7 @@ export default function CoverageMap() {
                   style={{
                     width: `${Math.min(100, Math.max(0, coverage.completed_pct))}%`,
                     height: "100%",
-                    background: "#22c55e",
+                    background: "var(--cov-success)",
                   }}
                 />
               </div>
@@ -211,27 +229,25 @@ export default function CoverageMap() {
             <div className="card">
               <div className="card-title-row">
                 <h2>Agents &times; hosts</h2>
-                <div className="toolbar" style={{ gap: 12, fontSize: "0.78rem" }}>
+                <div className="toolbar" style={{ gap: 8 }}>
                   {(["tested", "findings", "failed", "skipped"] as const).map((st) => (
-                    <span key={st} style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                      <span
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          width: 18,
-                          height: 18,
-                          borderRadius: 4,
-                          fontSize: "0.72rem",
-                          fontWeight: 700,
-                          background: CELL_STYLE[st].bg,
-                          color: CELL_STYLE[st].color,
-                          border: `1px solid ${CELL_STYLE[st].border}`,
-                        }}
-                      >
-                        {CELL_STYLE[st].symbol}
-                      </span>
-                      {CELL_STYLE[st].label}
+                    <span
+                      key={st}
+                      className="coverage-legend-pill"
+                      style={{
+                        background: CELL_STYLE[st].bg,
+                        color: CELL_STYLE[st].color,
+                        border: CELL_STYLE[st].border,
+                      }}
+                    >
+                      {st === "tested" ? (
+                        <>
+                          <span className="coverage-dot" aria-hidden="true" />
+                          Clear
+                        </>
+                      ) : (
+                        `${CELL_STYLE[st].symbol} ${CELL_STYLE[st].label}`
+                      )}
                     </span>
                   ))}
                 </div>
@@ -241,12 +257,12 @@ export default function CoverageMap() {
                 <div className="empty">No gaps detected for the selected scan.</div>
               ) : (
                 <div className="table-wrap">
-                  <table>
+                  <table className="coverage-matrix">
                     <thead>
                       <tr>
                         <th>Agent</th>
                         {coverage.hosts.map((host) => (
-                          <th key={host} className="mono" style={{ fontSize: "0.78rem" }}>
+                          <th key={host} className="mono">
                             {host}
                           </th>
                         ))}
@@ -263,8 +279,11 @@ export default function CoverageMap() {
                             const host = coverage.hosts[idx];
                             if (!cell) {
                               return (
-                                <td key={host} style={{ textAlign: "center" }}>
-                                  <span className="muted">—</span>
+                                <td key={host}>
+                                  <div
+                                    className="coverage-cell-na"
+                                    aria-label={`${row.agentId} on ${host}: Not applicable`}
+                                  />
                                 </td>
                               );
                             }
@@ -276,30 +295,25 @@ export default function CoverageMap() {
                               highlightGapsOnly &&
                               cell.status !== "failed" &&
                               cell.status !== "skipped";
+                            const labelText = formatCellText(cell);
                             return (
-                              <td key={host} style={{ textAlign: "center" }}>
+                              <td key={host}>
                                 <button
                                   type="button"
+                                  className={`coverage-cell-pill${isSelected ? " is-selected" : ""}`}
                                   onClick={() => setSelectedCell(cell)}
-                                  title={`${cell.agent_id} on ${cell.host}: ${st.label}`}
+                                  title={`${cell.agent_id} on ${cell.host}: ${labelText}`}
                                   style={{
-                                    width: 34,
-                                    height: 28,
-                                    borderRadius: 6,
-                                    fontWeight: 700,
-                                    fontSize: "0.82rem",
                                     background: st.bg,
                                     color: st.color,
-                                    border: isSelected
-                                      ? "2px solid var(--brand-color)"
-                                      : `1px solid ${st.border}`,
+                                    border: st.border,
                                     opacity: dimmed ? 0.3 : 1,
-                                    cursor: "pointer",
                                   }}
                                 >
-                                  {cell.status === "findings" && cell.findings_count > 0
-                                    ? `${st.symbol}${cell.findings_count}`
-                                    : st.symbol}
+                                  {cell.status === "tested" && (
+                                    <span className="coverage-dot" aria-hidden="true" />
+                                  )}
+                                  <span>{labelText}</span>
                                 </button>
                               </td>
                             );
@@ -333,20 +347,32 @@ export default function CoverageMap() {
                       </div>
                     )}
                     <div className="toolbar" style={{ marginTop: 4 }}>
-                      <button
-                        type="button"
-                        className="btn-primary btn-sm"
-                        onClick={() => navigate(`/scans?scan=${coverage.scan_id}`)}
-                      >
-                        Retest this check
-                      </button>
-                      <button
-                        type="button"
-                        className="btn-ghost btn-sm"
-                        onClick={() => navigate(`/scans?scan=${coverage.scan_id}`)}
-                      >
-                        Open agent
-                      </button>
+                      {isReviewerOnly ? (
+                        <button
+                          type="button"
+                          className="btn-primary btn-sm"
+                          onClick={() => navigate(`/scans?scan=${coverage.scan_id}`)}
+                        >
+                          Ask tester to retest
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className="btn-primary btn-sm"
+                            onClick={() => navigate(`/scans?scan=${coverage.scan_id}`)}
+                          >
+                            Retest this check
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-ghost btn-sm"
+                            onClick={() => navigate(`/scans?scan=${coverage.scan_id}`)}
+                          >
+                            Open agent
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
                 ) : (

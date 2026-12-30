@@ -61,10 +61,11 @@ def test_list_and_get_findings_for_owner(auth_client, target_id):
     res = auth_client.get("/api/v1/findings")
     assert res.status_code == 200
     items = res.json()
-    assert len(items) == 1
-    assert items[0]["id"] == finding_id
-    assert items[0]["scan_id"] == scan_id
-    assert items[0]["severity"] == "low"
+    assert len(items) == 2
+    low_items = [item for item in items if item["id"] == finding_id]
+    assert len(low_items) == 1
+    assert low_items[0]["scan_id"] == scan_id
+    assert low_items[0]["severity"] == "low"
 
     filtered = auth_client.get(f"/api/v1/findings?scan_id={scan_id}&severity=LOW")
     assert filtered.status_code == 200

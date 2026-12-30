@@ -17,6 +17,7 @@ export default function Settings() {
   const [timeoutSec, setTimeoutSec] = useState(30);
   const [retries, setRetries] = useState(2);
   const [saving, setSaving] = useState(false);
+  const [activeTab, setActiveTab] = useState<"general" | "api" | "limits" | "team">("general");
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -69,27 +70,60 @@ export default function Settings() {
       <div className="page-header">
         <div>
           <h1 className="page-title">Settings</h1>
+          <p className="page-subtitle">{notice ?? "All changes saved"}</p>
         </div>
         <div className="page-actions">
+          <ThemeToggle />
           <button type="submit" className="btn-primary" disabled={saving}>
             {saving ? "Saving..." : "Save changes"}
           </button>
         </div>
       </div>
 
-      {notice && <div className="notice" role="status">{notice}</div>}
       {error && <div className="error" role="alert">{error}</div>}
 
-      <div className="grid2">
-        <div className="card">
-          <h2>Appearance</h2>
-          <p className="muted" style={{ margin: "0 0 14px" }}>
-            Applies to every page on this device.
-          </p>
-          <ThemeToggle />
-        </div>
+      <div className="tab-group" role="tablist" aria-label="Settings sections">
+        {(
+          [
+            { id: "general", label: "General" },
+            { id: "api", label: "API connection" },
+            { id: "limits", label: "Scan limits" },
+            { id: "team", label: "Team and roles" },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tab.id}
+            className={`tab-btn${activeTab === tab.id ? " active" : ""}`}
+            style={{
+              borderBottomColor: activeTab === tab.id ? "var(--brand-color)" : "transparent",
+            }}
+            onClick={() => setActiveTab(tab.id)}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
 
-        <div className="card">
+      {activeTab === "general" && (
+        <div className="card" style={{ maxWidth: 680 }}>
+          <h2>Appearance</h2>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16 }}>
+            <div>
+              <div style={{ fontWeight: 600, fontSize: "0.86rem" }}>Theme</div>
+              <p className="muted" style={{ margin: "2px 0 0" }}>
+                Applies to every page on this device.
+              </p>
+            </div>
+            <ThemeToggle />
+          </div>
+        </div>
+      )}
+
+      {activeTab === "api" && (
+        <div className="card" style={{ maxWidth: 680 }}>
           <div className="card-title-row">
             <h2>API connection</h2>
             <StatusBadge label={status} />
@@ -103,10 +137,10 @@ export default function Settings() {
             />
           </label>
         </div>
-      </div>
+      )}
 
-      <div className="grid2">
-        <div className="card">
+      {activeTab === "limits" && (
+        <div className="card" style={{ maxWidth: 680 }}>
           <h2>Scan limits</h2>
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <label className="field">
@@ -141,8 +175,10 @@ export default function Settings() {
             </label>
           </div>
         </div>
+      )}
 
-        <div className="card">
+      {activeTab === "team" && (
+        <div className="card" style={{ maxWidth: 680 }}>
           <h2>Team and roles</h2>
           <div
             style={{
@@ -170,7 +206,7 @@ export default function Settings() {
             )}
           </div>
         </div>
-      </div>
+      )}
     </form>
   );
 }

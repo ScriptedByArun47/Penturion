@@ -46,8 +46,8 @@ interface AgentNodeDef {
   scannerKeys: string[];
 }
 
-const NODE_W = 132;
-const NODE_H = 44;
+const NODE_W = 140;
+const NODE_H = 52;
 
 const AGENT_GRAPH: AgentNodeDef[] = [
   // Column 1: vertical chain A01 -> A02 -> A03
@@ -85,12 +85,12 @@ const SEV_RANK: Record<string, number> = {
 };
 
 const SEV_COLOR: Record<string, string> = {
-  critical: "#f87171",
-  high: "#fb923c",
-  medium: "#facc15",
-  low: "#60a5fa",
-  informational: "#60a5fa",
-  none: "#22c55e",
+  critical: "var(--critical-color)",
+  high: "var(--high-color)",
+  medium: "var(--medium-color)",
+  low: "var(--info-color)",
+  informational: "var(--info-color)",
+  none: "var(--success-color)",
 };
 
 function errorMessage(err: unknown): string {
@@ -831,17 +831,17 @@ export default function Scans() {
           ) : compareResult && (
             <>
               <div className="grid3">
-                <div className="kpi-card">
-                  <span className="kpi-label">New</span>
+                <div className="kpi-card kpi-card-critical">
                   <span className="kpi-value kpi-value-critical">{compareResult.new_count}</span>
+                  <span className="kpi-label">New</span>
                 </div>
-                <div className="kpi-card">
+                <div className="kpi-card kpi-card-approved">
+                  <span className="kpi-value kpi-value-approved">{compareResult.fixed_count}</span>
                   <span className="kpi-label">Fixed</span>
-                  <span className="kpi-value" style={{ color: "#22c55e" }}>{compareResult.fixed_count}</span>
                 </div>
                 <div className="kpi-card">
-                  <span className="kpi-label">Still open</span>
                   <span className="kpi-value">{compareResult.still_open_count}</span>
+                  <span className="kpi-label">Still open</span>
                 </div>
               </div>
 
@@ -939,15 +939,15 @@ export default function Scans() {
             {doneAgents || scanExecutions.length} / {AGENT_GRAPH.length}
           </span>
         </div>
-        <div className="kpi-card">
+        <div className="kpi-card kpi-card-critical">
           <span className="kpi-label">Critical</span>
           <span className="kpi-value kpi-value-critical">{criticalCount}</span>
         </div>
-        <div className="kpi-card">
+        <div className="kpi-card kpi-card-high">
           <span className="kpi-label">High</span>
           <span className="kpi-value kpi-value-high">{highCount}</span>
         </div>
-        <div className="kpi-card">
+        <div className="kpi-card kpi-card-info">
           <span className="kpi-label">All findings</span>
           <span className="kpi-value">{scanFindings.length}</span>
         </div>
@@ -1068,10 +1068,16 @@ export default function Scans() {
                       viewBox={svgViewBox}
                       style={{
                         width: "100%",
-                        height: "auto",
+                        height: "100%",
                         display: "block",
                       }}
                     >
+                      <defs>
+                        <linearGradient id="agentCardGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+                          <stop offset="0%" stopColor="var(--panel-elevated)" />
+                          <stop offset="100%" stopColor="var(--panel)" />
+                        </linearGradient>
+                      </defs>
                       {/* Edges */}
                       {AGENT_GRAPH.flatMap((node) =>
                         node.parents.map((pid) => {
@@ -1104,10 +1110,10 @@ export default function Scans() {
                           const dimmed =
                             highlightImportant && risk.topSev !== "critical" && risk.topSev !== "high";
                           const strokeColor = onPath
-                            ? "#f59e0b"
+                            ? "var(--cov-selected-ring)"
                             : dimmed
                               ? "rgba(148,163,184,0.2)"
-                              : SEV_COLOR[risk.topSev] ?? "#22c55e";
+                              : SEV_COLOR[risk.topSev] ?? "var(--success-color)";
 
                           const parentExec = execByAgent.get(pid);
                           const metricNum = parentExec?.assets_discovered ?? 0;
@@ -1136,7 +1142,7 @@ export default function Scans() {
                                 d={d}
                                 fill="none"
                                 stroke={strokeColor}
-                                strokeWidth={onPath ? 2.8 : 1.5}
+                                strokeWidth={onPath ? 2.5 : 1.5}
                                 strokeOpacity={0.35}
                                 className="edge-path-transition"
                               />
@@ -1144,17 +1150,17 @@ export default function Scans() {
                                 d={d}
                                 fill="none"
                                 stroke={strokeColor}
-                                strokeWidth={onPath ? 2.8 : 1.5}
+                                strokeWidth={onPath ? 3.5 : 3}
                                 className={`edge-path-transition ${dashClass}`}
                               />
                               {badgeText && (
                                 <g transform={`translate(${midX}, ${midY})`} className="edge-label-enter">
                                   <rect
-                                    x={-32}
+                                    x={-34}
                                     y={-10}
-                                    width={64}
+                                    width={68}
                                     height={20}
-                                    rx={4}
+                                    rx={10}
                                     fill="var(--panel-subtle)"
                                     stroke="var(--line)"
                                     strokeWidth={1}
@@ -1187,20 +1193,24 @@ export default function Scans() {
                           highlightImportant && risk.topSev !== "critical" && risk.topSev !== "high";
                         const accentColor =
                           liveStatus === "running"
-                            ? "#38bdf8"
+                            ? "var(--info-color)"
                             : liveStatus === "failed"
-                              ? "#f87171"
-                              : SEV_COLOR[risk.topSev] ?? "#22c55e";
+                              ? "var(--critical-color)"
+                              : SEV_COLOR[risk.topSev] ?? "var(--success-color)";
+                        const isCritOrHigh =
+                          risk.topSev === "critical" || risk.topSev === "high";
+                        const hasSubLabel =
+                          liveStatus === "running" ||
+                          liveStatus === "failed" ||
+                          risk.count > 0;
                         const findingLabel =
                           liveStatus === "running"
-                            ? "Scanning..."
+                            ? "Running"
                             : liveStatus === "failed"
                               ? "Failed"
-                              : risk.count === 0
-                                ? "No findings"
-                                : risk.count === 1
-                                  ? "1 finding"
-                                  : `${risk.count} findings`;
+                              : risk.count === 1
+                                ? "1 finding"
+                                : `${risk.count} findings`;
 
                         return (
                           <g
@@ -1214,55 +1224,55 @@ export default function Scans() {
                             }}
                           >
                             <g
-                              className={`agent-node-enter${liveStatus === "running" ? " agent-running-pulse" : ""}`}
+                              className="agent-node-enter"
                               style={{ transformOrigin: `${NODE_W / 2}px ${NODE_H / 2}px` }}
                             >
+                              {liveStatus === "running" && (
+                                <rect
+                                  width={NODE_W}
+                                  height={NODE_H}
+                                  rx={26}
+                                  fill="none"
+                                  stroke="var(--info-color)"
+                                  strokeWidth={2}
+                                  className="agent-running-ripple"
+                                  style={{ transformOrigin: `${NODE_W / 2}px ${NODE_H / 2}px` }}
+                                />
+                              )}
                               <rect
                                 width={NODE_W}
                                 height={NODE_H}
-                                rx={6}
-                                fill="var(--panel)"
+                                rx={26}
+                                fill="url(#agentCardGrad)"
                                 stroke={
                                   isSelected
-                                    ? "#f59e0b"
-                                    : liveStatus === "running"
-                                      ? "#38bdf8"
-                                      : "var(--line)"
+                                    ? "var(--cov-selected-ring)"
+                                    : isCritOrHigh
+                                      ? "var(--critical-color)"
+                                      : accentColor
                                 }
-                                strokeWidth={isSelected || liveStatus === "running" ? 2 : 1}
+                                strokeOpacity={isSelected ? 1 : isCritOrHigh ? 0.75 : 0.45}
+                                strokeWidth={isSelected ? 3 : 1.25}
                                 className="agent-node-surface"
                                 style={{
-                                  filter: isSelected
-                                    ? "drop-shadow(0 0 8px rgba(245, 158, 11, 0.45))"
-                                    : liveStatus === "running"
-                                      ? "drop-shadow(0 0 8px rgba(56, 189, 248, 0.45))"
-                                      : "none",
+                                  filter: "drop-shadow(0 2px 6px rgba(0, 0, 0, 0.16))",
                                 }}
                               />
-                              <rect
-                                x={0}
-                                y={0}
-                                width={4}
-                                height={NODE_H}
-                                rx={2}
+                              <circle
+                                cx={26}
+                                cy={NODE_H / 2}
+                                r={17}
                                 fill={accentColor}
+                                fillOpacity={0.14}
+                                stroke={accentColor}
+                                strokeWidth={1.5}
                                 className="agent-node-surface"
                               />
-                              <rect
-                                x={10}
-                                y={11}
-                                width={24}
-                                height={16}
-                                rx={3}
-                                fill="var(--panel-subtle)"
-                                stroke="var(--line)"
-                                strokeWidth={0.75}
-                              />
                               <text
-                                x={22}
-                                y={22}
+                                x={26}
+                                y={NODE_H / 2 + 3.5}
                                 textAnchor="middle"
-                                fontSize="8.5"
+                                fontSize="9.5"
                                 fontWeight="700"
                                 fill={accentColor}
                                 className="agent-node-surface"
@@ -1270,22 +1280,24 @@ export default function Scans() {
                                 {node.id}
                               </text>
                               <text
-                                x={40}
-                                y={19}
-                                fontSize="11"
+                                x={50}
+                                y={hasSubLabel ? 22 : NODE_H / 2 + 4}
+                                fontSize="11.5"
                                 fontWeight="600"
                                 fill="var(--text)"
                               >
                                 {node.shortName}
                               </text>
-                              <text
-                                x={40}
-                                y={33}
-                                fontSize="9.5"
-                                fill="var(--muted)"
-                              >
-                                {findingLabel}
-                              </text>
+                              {hasSubLabel && (
+                                <text
+                                  x={50}
+                                  y={36}
+                                  fontSize="9.5"
+                                  fill="var(--muted)"
+                                >
+                                  {findingLabel}
+                                </text>
+                              )}
                             </g>
                           </g>
                         );
@@ -1305,12 +1317,12 @@ export default function Scans() {
                   }}
                 >
                   <div className="network-legend" style={{ marginTop: 0 }}>
-                    <span><span className="legend-dot" style={{ background: "#f87171", borderRadius: 2 }} /> Critical</span>
-                    <span><span className="legend-dot" style={{ background: "#fb923c", borderRadius: 2 }} /> High</span>
-                    <span><span className="legend-dot" style={{ background: "#facc15", borderRadius: 2 }} /> Medium</span>
-                    <span><span className="legend-dot" style={{ background: "#60a5fa", borderRadius: 2 }} /> Low or info</span>
-                    <span><span className="legend-dot" style={{ background: "#22c55e", borderRadius: 2 }} /> No findings</span>
-                    <span className="muted">Drag to move &middot; Ctrl or &#8984; + scroll to zoom</span>
+                    <span><span className="legend-dot" style={{ background: "var(--critical-color)", borderRadius: 2 }} /> Critical</span>
+                    <span><span className="legend-dot" style={{ background: "var(--high-color)", borderRadius: 2 }} /> High</span>
+                    <span><span className="legend-dot" style={{ background: "var(--medium-color)", borderRadius: 2 }} /> Medium</span>
+                    <span><span className="legend-dot" style={{ background: "var(--info-color)", borderRadius: 2 }} /> Low or info</span>
+                    <span><span className="legend-dot" style={{ background: "var(--success-color)", borderRadius: 2 }} /> Done</span>
+                    <span className="muted">Select an agent or a flow line.</span>
                   </div>
                   <div className="toolbar" style={{ gap: 6 }}>
                     <button

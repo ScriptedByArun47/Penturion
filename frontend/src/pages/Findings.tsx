@@ -178,6 +178,12 @@ export default function Findings() {
     );
   }
 
+  const criticalCount = findings.filter((f) => f.severity === "critical").length;
+  const highCount = findings.filter((f) => f.severity === "high").length;
+  const mediumCount = findings.filter((f) => f.severity === "medium").length;
+  const lowCount = findings.filter((f) => f.severity === "low").length;
+  const infoCount = findings.filter((f) => f.severity === "informational").length;
+
   return (
     <>
       <div className="page-header">
@@ -205,6 +211,36 @@ export default function Findings() {
             ))}
           </select>
           <ThemeToggle />
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={() => navigate("/reports")}
+          >
+            Open report
+          </button>
+        </div>
+      </div>
+
+      <div className="grid5">
+        <div className="kpi-card kpi-card-critical">
+          <span className="kpi-value kpi-value-critical">{criticalCount}</span>
+          <span className="kpi-label">Critical</span>
+        </div>
+        <div className="kpi-card kpi-card-high">
+          <span className="kpi-value kpi-value-high">{highCount}</span>
+          <span className="kpi-label">High</span>
+        </div>
+        <div className="kpi-card kpi-card-medium">
+          <span className="kpi-value kpi-value-medium">{mediumCount}</span>
+          <span className="kpi-label">Medium</span>
+        </div>
+        <div className="kpi-card kpi-card-info">
+          <span className="kpi-value kpi-value-info">{lowCount}</span>
+          <span className="kpi-label">Low</span>
+        </div>
+        <div className="kpi-card">
+          <span className="kpi-value">{infoCount}</span>
+          <span className="kpi-label">Info</span>
         </div>
       </div>
 
@@ -224,10 +260,10 @@ export default function Findings() {
       )}
       {error && <div className="error" role="alert">{error}</div>}
 
-      <div className="grid2">
+      <div className="grid-2-1">
         <div className="card">
           <h2>
-            Top {filteredFindings.length} of {findings.length}
+            {filteredFindings.length} of {findings.length} findings
           </h2>
           {filteredFindings.length === 0 ? (
             <div className="empty">No findings match your filters.</div>
@@ -238,6 +274,7 @@ export default function Findings() {
                   <tr>
                     <th>Severity</th>
                     <th>Finding</th>
+                    <th>Agent</th>
                     <th>Status</th>
                   </tr>
                 </thead>
@@ -255,6 +292,7 @@ export default function Findings() {
                           {f.title}
                         </span>
                       </td>
+                      <td className="muted mono">{f.scanner_name}</td>
                       <td>
                         <StatusBadge label={(f.status ?? "new").replace("_", " ")} />
                       </td>

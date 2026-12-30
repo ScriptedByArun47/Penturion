@@ -40,8 +40,12 @@ export default function Authorization() {
 
   // New request form
   const [targetId, setTargetId] = useState("");
+  const [testingStarts, setTestingStarts] = useState("");
+  const [testingEnds, setTestingEnds] = useState("");
+  const [ownerContact, setOwnerContact] = useState("");
   const [evidence, setEvidence] = useState("");
   const [scope, setScope] = useState("");
+  const [confirmPermission, setConfirmPermission] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   // Review checklist
@@ -126,21 +130,39 @@ export default function Authorization() {
   const onCreate = async (e: FormEvent) => {
     e.preventDefault();
     if (!user || !targetId) return;
+    if (!confirmPermission && user.role !== "reviewer") {
+      setError("Please confirm the owner gave written permission for this scope and dates.");
+      return;
+    }
     setSubmitting(true);
     setError(null);
     setNotice(null);
     try {
+      const targetVal = targetById.get(targetId)?.value ?? targetId;
+      const scopeSummary =
+        scope.trim() ||
+        [
+          targetVal,
+          testingStarts && testingEnds ? `${testingStarts} to ${testingEnds}` : "",
+          ownerContact.trim() ? `contact: ${ownerContact.trim()}` : "",
+        ]
+          .filter(Boolean)
+          .join(" · ");
       const created = await createAuthorizationRequest({
         target_id: targetId,
         evidence_reference: evidence.trim(),
-        requested_scope: scope.trim(),
+        requested_scope: scopeSummary,
         requested_by: user.email,
       });
       setRequests((prev) => [created, ...prev]);
       setSelectedId(created.id);
       setEvidence("");
       setScope("");
-      setNotice("Authorization request submitted.");
+      setOwnerContact("");
+      setTestingStarts("");
+      setTestingEnds("");
+      setConfirmPermission(false);
+      setNotice("Authorization request sent to reviewer.");
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -191,6 +213,9 @@ export default function Authorization() {
 
   const approvedCount = requests.filter((r) => r.status === "approved").length;
   const pendingCount = requests.filter((r) => r.status === "pending").length;
+  const rejectedCount = requests.filter(
+    (r) => r.status === "rejected" || r.status === "revoked",
+  ).length;
   const nextExpiry = requests
     .filter((r) => r.status === "approved")
     .map((r) => daysUntil(r.expires_at))
@@ -210,31 +235,207 @@ export default function Authorization() {
       <div className="page-header">
         <div>
           <h1 className="page-title">Authorization</h1>
+          <p className="page-subtitle">Upload written permission. A reviewer approves it before scanning is allowed</p>
         </div>
         <div className="page-actions">
           <ThemeToggle />
         </div>
       </div>
 
-      <div className="grid3">
-        <div className="kpi-card">
-          <span className="kpi-label">Approved</span>
+      <div className="grid3" style={{ gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}>
+        <div className="kpi-card kpi-card-approved">
           <span className="kpi-value kpi-value-approved">{approvedCount}</span>
+          <span className="kpi-label">Approved</span>
         </div>
-        <div className="kpi-card">
-          <span className="kpi-label">Pending</span>
+        <div className="kpi-card kpi-card-medium">
           <span className="kpi-value kpi-value-medium">{pendingCount}</span>
+          <span className="kpi-label">Waiting for reviewer</span>
         </div>
-        <div className="kpi-card">
-          <span className="kpi-label">Days until next expiry</span>
+        <div className="kpi-card kpi-card-critical">
+          <span className="kpi-value kpi-value-critical">{rejectedCount}</span>
+          <span className="kpi-label">Rejected</span>
+        </div>
+        <div className="kpi-card kpi-card-info">
           <span className="kpi-value">{nextExpiry ?? "—"}</span>
+          <span className="kpi-label">Days to next expiry</span>
         </div>
       </div>
 
       {notice && <div className="notice" role="status">{notice}</div>}
       {error && <div className="error" role="alert">{error}</div>}
 
-      <div className="grid-2-1">
+      {user?.role !== "reviewer" && (
+        <div className="grid-2-1">
+          <div className="card">
+            <div className="card-title-row">
+              <h2>New authorization request</h2>
+              <span className="muted" style={{ fontSize: "0.78rem" }}>* required</span>
+            </div>
+            {targets.length === 0 ? (
+              <div className="empty">Add a target first to request authorization.</div>
+            ) : (
+              <form onSubmit={onCreate} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                <div className="grid3">
+                  <label className="field">
+                    <span>Target *</span>
+                    <select value={targetId} onChange={(e) => setTargetId(e.target.value)} aria-label="Target">
+                      {targets.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.value}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="field">
+                    <span>Testing starts *</span>
+                    <input
+                      type="date"
+                      value={testingStarts}
+                      onChange={(e) => setTestingStarts(e.target.value)}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>Testing ends *</span>
+                    <input
+                      type="date"
+                      value={testingEnds}
+                      onChange={(e) => setTestingEnds(e.target.value)}
+                    />
+                  </label>
+                </div>
+
+                <label className="field" style={{ maxWidth: 320 }}>
+                  <span>Owner contact *</span>
+                  <input
+                    type="email"
+                    value={ownerContact}
+                    onChange={(e) => setOwnerContact(e.target.value)}
+                    placeholder="owner@example.com"
+                  />
+                </label>
+
+                <div className="field">
+                  <span>Permission evidence *</span>
+                  <div
+                    style={{
+                      border: "1px dashed var(--line)",
+                      borderRadius: 8,
+                      padding: "22px 16px",
+                      textAlign: "center",
+                      background: "var(--panel-subtle)",
+                      display: "flex",
+                      flexDirection: "column",
+                      alignItems: "center",
+                      gap: 10,
+                    }}
+                  >
+                    <strong style={{ color: "var(--text)", fontSize: "0.86rem" }}>
+                      {evidence ? `Selected: ${evidence}` : "Drag and drop permission files here"}
+                    </strong>
+                    <div className="toolbar" style={{ justifyContent: "center", gap: 8 }}>
+                      <label className="btn btn-ghost btn-sm" style={{ cursor: "pointer" }}>
+                        Browse files
+                        <input
+                          type="file"
+                          aria-label="Attach evidence file name"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) setEvidence(file.name);
+                          }}
+                          style={{ display: "none" }}
+                        />
+                      </label>
+                      <input
+                        value={evidence}
+                        onChange={(e) => setEvidence(e.target.value)}
+                        placeholder="or enter evidence ID (e.g. signed-scope.pdf)"
+                        maxLength={500}
+                        required
+                        style={{ minWidth: 240 }}
+                      />
+                    </div>
+                    <span className="muted" style={{ fontSize: "0.75rem" }}>
+                      PDF, PNG or JPG &middot; up to 10 MB each &middot; 5 files at most
+                    </span>
+                  </div>
+                </div>
+
+                <label className="field">
+                  <span>Notes for the reviewer</span>
+                  <textarea
+                    rows={3}
+                    value={scope}
+                    onChange={(e) => setScope(e.target.value)}
+                    placeholder="Rate limits, excluded hours, test accounts"
+                    maxLength={10000}
+                  />
+                </label>
+
+                <label className="check-item">
+                  <input
+                    type="checkbox"
+                    checked={confirmPermission}
+                    onChange={(e) => setConfirmPermission(e.target.checked)}
+                  />
+                  <span>I confirm the owner gave written permission for this scope and these dates. *</span>
+                </label>
+
+                <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                  <button type="submit" disabled={submitting}>
+                    {submitting ? "Sending..." : "Send to reviewer"}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+
+          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            <div className="card">
+              <h2>How approval works</h2>
+              <div style={{ display: "flex", flexDirection: "column", gap: 12, fontSize: "0.84rem" }}>
+                <div>
+                  <strong>1. Upload</strong>
+                  <div className="muted">Add the signed permission and testing window.</div>
+                </div>
+                <div>
+                  <strong>2. Review</strong>
+                  <div className="muted">A different person checks it in the reviewer account.</div>
+                </div>
+                <div>
+                  <strong>3. Scan</strong>
+                  <div className="muted">Scanning opens only between the approved dates.</div>
+                </div>
+              </div>
+            </div>
+
+            <div className="card">
+              <h2>A valid document shows</h2>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8, fontSize: "0.82rem" }}>
+                {[
+                  "Owner name and signature",
+                  "Domains and IP addresses in scope",
+                  "Start and end dates",
+                  "Emergency contact",
+                ].map((item) => (
+                  <div
+                    key={item}
+                    style={{
+                      padding: "8px 10px",
+                      borderRadius: 6,
+                      border: "1px solid var(--line-soft)",
+                      background: "var(--panel-subtle)",
+                    }}
+                  >
+                    {item}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className={isReviewer ? "grid-2-1" : undefined}>
         <div className="card">
           <div className="card-title-row">
             <h2>Requests</h2>
@@ -302,56 +503,10 @@ export default function Authorization() {
             </div>
           )}
 
-          {user?.role !== "reviewer" && (
-            <>
-              <h2 style={{ marginTop: 8 }}>New request</h2>
-              {targets.length === 0 ? (
-                <div className="empty">Add a target first to request authorization.</div>
-              ) : (
-                <form onSubmit={onCreate} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                  <div className="grid3">
-                    <select value={targetId} onChange={(e) => setTargetId(e.target.value)} aria-label="Target">
-                      {targets.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.value}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      value={evidence}
-                      onChange={(e) => setEvidence(e.target.value)}
-                      placeholder="Evidence file or ID (e.g. signed-scope.pdf)"
-                      maxLength={500}
-                      required
-                    />
-                    <input
-                      value={scope}
-                      onChange={(e) => setScope(e.target.value)}
-                      placeholder="Scope (e.g. example.com/*)"
-                      maxLength={10000}
-                      required
-                    />
-                  </div>
-                  <div className="toolbar">
-                    <input
-                      type="file"
-                      aria-label="Attach evidence file name"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file) setEvidence(file.name);
-                      }}
-                      style={{ fontSize: "0.78rem", padding: "5px 8px" }}
-                    />
-                    <button type="submit" disabled={submitting}>
-                      {submitting ? "Submitting..." : "Request authorization"}
-                    </button>
-                  </div>
-                </form>
-              )}
-            </>
-          )}
+          {!isReviewer ? null : null}
         </div>
 
+        {isReviewer && (
         <div className="card">
           <h2>
             Review:{" "}
@@ -458,6 +613,7 @@ export default function Authorization() {
             </>
           )}
         </div>
+        )}
       </div>
     </>
   );

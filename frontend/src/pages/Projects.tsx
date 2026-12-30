@@ -26,6 +26,7 @@ export default function Projects() {
   const [notice, setNotice] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [showCreate, setShowCreate] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -91,15 +92,26 @@ export default function Projects() {
   }, [projects, search]);
 
   const countsByProject = useMemo(() => {
-    const map = new Map<string, { targetCount: number; scanCount: number }>();
+    const map = new Map<string, { targetCount: number; scanCount: number; findingCount: number }>();
     for (const p of projects) {
       const pTargets = targets.filter((t) => t.project_id === p.id);
       const targetIds = new Set(pTargets.map((t) => t.id));
       const pScans = scans.filter((s) => targetIds.has(s.target_id));
-      map.set(p.id, { targetCount: pTargets.length, scanCount: pScans.length });
+      const scanIds = new Set(pScans.map((s) => s.id));
+      const pFindings = findings.filter((f) => scanIds.has(f.scan_id));
+      map.set(p.id, {
+        targetCount: pTargets.length,
+        scanCount: pScans.length,
+        findingCount: pFindings.length,
+      });
     }
     return map;
-  }, [projects, targets, scans]);
+  }, [projects, targets, scans, findings]);
+
+  const selectedProject = useMemo(
+    () => filteredProjects.find((p) => p.id === selectedId) ?? filteredProjects[0] ?? null,
+    [filteredProjects, selectedId],
+  );
 
   const onCreate = async (e: FormEvent) => {
     e.preventDefault();
@@ -159,6 +171,7 @@ export default function Projects() {
       <div className="page-header">
         <div>
           <h1 className="page-title">Projects</h1>
+          <p className="page-subtitle">Group targets, scans and reports</p>
         </div>
         <div className="page-actions">
           <ThemeToggle />
@@ -172,18 +185,22 @@ export default function Projects() {
         </div>
       </div>
 
-      <div className="grid3">
-        <div className="kpi-card">
-          <span className="kpi-label">Active projects</span>
-          <span className="kpi-value">{activeCount}</span>
+      <div className="grid3" style={{ gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}>
+        <div className="kpi-card kpi-card-info">
+          <span className="kpi-value">{projects.length}</span>
+          <span className="kpi-label">Projects</span>
+        </div>
+        <div className="kpi-card kpi-card-approved">
+          <span className="kpi-value kpi-value-approved">{activeCount}</span>
+          <span className="kpi-label">Active</span>
         </div>
         <div className="kpi-card">
-          <span className="kpi-label">Targets</span>
           <span className="kpi-value">{targets.length}</span>
+          <span className="kpi-label">Targets</span>
         </div>
-        <div className="kpi-card">
-          <span className="kpi-label">Open findings</span>
+        <div className="kpi-card kpi-card-critical">
           <span className="kpi-value kpi-value-critical">{openFindings}</span>
+          <span className="kpi-label">Open findings</span>
         </div>
       </div>
 
@@ -227,89 +244,129 @@ export default function Projects() {
         </div>
       )}
 
-      <div className="card">
-        <div className="card-title-row">
-          <h2>All projects</h2>
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search projects"
-            aria-label="Search projects"
-            style={{ width: 220 }}
-          />
+      <div className="grid-2-1">
+        <div className="card">
+          <div className="card-title-row">
+            <h2>All projects</h2>
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search projects"
+              aria-label="Search projects"
+              style={{ width: 220 }}
+            />
+          </div>
+
+          {loading ? (
+            <div className="empty">Loading projects...</div>
+          ) : filteredProjects.length === 0 ? (
+            <div className="empty">No projects found.</div>
+          ) : (
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Targets</th>
+                    <th>Scans</th>
+                    <th>Findings</th>
+                    <th>Status</th>
+                    <th>Created</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredProjects.map((p) => {
+                    const st = countsByProject.get(p.id) ?? { targetCount: 0, scanCount: 0, findingCount: 0 };
+                    const isSelected = selectedProject?.id === p.id;
+                    return (
+                      <tr
+                        key={p.id}
+                        className={isSelected ? "row-selected" : undefined}
+                        onClick={() => setSelectedId(p.id)}
+                        style={{ cursor: "pointer" }}
+                      >
+                        <td>
+                          <strong style={{ color: isSelected ? "var(--brand-color)" : undefined }}>{p.name}</strong>
+                        </td>
+                        <td>{st.targetCount}</td>
+                        <td>{st.scanCount}</td>
+                        <td>{st.findingCount}</td>
+                        <td><StatusBadge label={p.status} /></td>
+                        <td className="muted mono">{p.created_at.slice(0, 10)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
 
-        {loading ? (
-          <div className="empty">Loading projects...</div>
-        ) : filteredProjects.length === 0 ? (
-          <div className="empty">No projects found.</div>
-        ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Name</th>
-                  <th>Description</th>
-                  <th>Targets</th>
-                  <th>Scans</th>
-                  <th>Status</th>
-                  <th>Created</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredProjects.map((p) => {
-                  const st = countsByProject.get(p.id) ?? { targetCount: 0, scanCount: 0 };
-                  return (
-                    <tr key={p.id}>
-                      <td><strong>{p.name}</strong></td>
-                      <td className="muted">{p.description ?? "—"}</td>
-                      <td>{st.targetCount}</td>
-                      <td>{st.scanCount}</td>
-                      <td>
-                        <div className="toolbar" style={{ gap: 6 }}>
-                          <StatusBadge label={p.status} />
-                          <select
-                            value={p.status}
-                            onChange={(e) => void onStatusChange(p, e.target.value as ProjectStatus)}
-                            aria-label={`Status of ${p.name}`}
-                            style={{ padding: "2px 6px", fontSize: "0.75rem" }}
-                          >
-                            {STATUSES.map((s) => (
-                              <option key={s} value={s}>
-                                {s}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      </td>
-                      <td className="muted mono">{p.created_at.slice(0, 10)}</td>
-                      <td>
-                        <div className="toolbar" style={{ gap: 8 }}>
-                          <button
-                            type="button"
-                            className="btn-ghost btn-sm"
-                            onClick={() => navigate(`/targets?project=${p.id}`)}
-                          >
-                            Open
-                          </button>
-                          <button
-                            type="button"
-                            className="btn-danger btn-sm"
-                            onClick={() => void onDelete(p)}
-                          >
-                            Delete
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
+        <div className="card">
+          {!selectedProject ? (
+            <div className="empty">Select a project to inspect details.</div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+              <div className="card-title-row" style={{ marginBottom: 0 }}>
+                <h2>{selectedProject.name}</h2>
+                <StatusBadge label={selectedProject.status} />
+              </div>
+              <p className="muted" style={{ margin: 0 }}>
+                {selectedProject.description ?? "No description provided."}
+              </p>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8, fontSize: "0.86rem" }}>
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span className="muted">Targets</span>
+                  <strong>{countsByProject.get(selectedProject.id)?.targetCount ?? 0}</strong>
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span className="muted">Scans</span>
+                  <strong>{countsByProject.get(selectedProject.id)?.scanCount ?? 0}</strong>
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span className="muted">Open findings</span>
+                  <strong>{countsByProject.get(selectedProject.id)?.findingCount ?? 0}</strong>
+                </div>
+              </div>
+              <div className="toolbar" style={{ gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn-primary btn-sm"
+                  onClick={() => navigate(`/targets?project=${selectedProject.id}`)}
+                >
+                  Open targets
+                </button>
+                <button
+                  type="button"
+                  className="btn-ghost btn-sm"
+                  onClick={() => navigate("/reports")}
+                >
+                  Reports
+                </button>
+                <select
+                  value={selectedProject.status}
+                  onChange={(e) => void onStatusChange(selectedProject, e.target.value as ProjectStatus)}
+                  aria-label={`Status of ${selectedProject.name}`}
+                  style={{ padding: "5px 8px", fontSize: "0.78rem" }}
+                >
+                  {STATUSES.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="btn-danger btn-sm"
+                  onClick={() => void onDelete(selectedProject)}
+                >
+                  Delete
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
     </>
   );

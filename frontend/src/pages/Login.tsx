@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
+import { FileText, Share2, ShieldCheck } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
-import ThemeToggle from "../components/common/ThemeToggle";
 
 export default function Login() {
   const { user, login } = useAuth();
@@ -9,8 +9,10 @@ export default function Login() {
   const location = useLocation();
   const from = (location.state as { from?: string } | null)?.from ?? "/";
 
+  const [roleTab, setRoleTab] = useState<"tester" | "reviewer">("tester");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -32,49 +34,115 @@ export default function Login() {
 
   return (
     <div className="auth-wrap">
-      <form className="card auth-card" onSubmit={onSubmit}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-          <div className="brand" style={{ marginBottom: 0 }}>PENTURION</div>
-          <ThemeToggle />
+      <div className="auth-split-card">
+        <div className="auth-split-left">
+          <div className="brand">PENTURION</div>
+          <h1 className="auth-hero-title">Web security testing, with permission built in.</h1>
+          <div className="auth-features">
+            <div className="auth-feature-item">
+              <span className="auth-feature-icon" aria-hidden="true">
+                <ShieldCheck size={16} />
+              </span>
+              <div>
+                <div className="auth-feature-title">Approved targets only</div>
+                <div className="auth-feature-desc">A reviewer signs off before any scan starts.</div>
+              </div>
+            </div>
+            <div className="auth-feature-item">
+              <span className="auth-feature-icon" aria-hidden="true">
+                <Share2 size={16} />
+              </span>
+              <div>
+                <div className="auth-feature-title">See every agent</div>
+                <div className="auth-feature-desc">Follow all 16 agents live, with their findings.</div>
+              </div>
+            </div>
+            <div className="auth-feature-item">
+              <span className="auth-feature-icon" aria-hidden="true">
+                <FileText size={16} />
+              </span>
+              <div>
+                <div className="auth-feature-title">Reports ready to share</div>
+                <div className="auth-feature-desc">Evidence, impact and fixes in one document.</div>
+              </div>
+            </div>
+          </div>
         </div>
-        <p className="muted">Sign in to continue</p>
 
-        <label className="field">
-          <span>Email</span>
-          <input
-            type="email"
-            placeholder="you@company.com"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            autoComplete="username"
-            required
-          />
-        </label>
+        <form className="auth-split-right" onSubmit={onSubmit}>
+          <h2 style={{ margin: 0, fontSize: "1.25rem", fontWeight: 700 }}>Sign in</h2>
 
-        <label className="field">
-          <span>Password</span>
-          <input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            autoComplete="current-password"
-            required
-          />
-        </label>
+          <div className="auth-role-tabs" role="tablist" aria-label="Account role">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={roleTab === "tester"}
+              className={`auth-role-tab${roleTab === "tester" ? " active" : ""}`}
+              onClick={() => setRoleTab("tester")}
+            >
+              Tester
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={roleTab === "reviewer"}
+              className={`auth-role-tab${roleTab === "reviewer" ? " active" : ""}`}
+              onClick={() => setRoleTab("reviewer")}
+            >
+              Reviewer
+            </button>
+          </div>
 
-        {error && <div className="error" role="alert">{error}</div>}
+          <label className="field">
+            <span>Email</span>
+            <input
+              type="email"
+              placeholder="you@company.com"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              autoComplete="username"
+              required
+            />
+          </label>
 
-        <button type="submit" disabled={submitting}>
-          {submitting ? "Signing in..." : "Sign in"}
-        </button>
+          <label className="field">
+            <span>Password</span>
+            <div style={{ display: "flex", gap: 8 }}>
+              <input
+                type={showPassword ? "text" : "password"}
+                placeholder="Password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                autoComplete="current-password"
+                required
+                style={{ flex: 1 }}
+              />
+              <button
+                type="button"
+                className="btn-ghost btn-sm"
+                onClick={() => setShowPassword((v) => !v)}
+              >
+                {showPassword ? "Hide" : "Show"}
+              </button>
+            </div>
+          </label>
 
-        <p className="muted">
-          No account? <Link to="/register">Create one</Link>
-        </p>
-        <p className="muted" style={{ fontSize: "0.78rem", marginTop: 4 }}>
-          Test only systems you have written permission to assess.
-        </p>
-      </form>
+          {error && <div className="error" role="alert">{error}</div>}
+
+          <button type="submit" className="btn-primary btn-block" disabled={submitting}>
+            {submitting
+              ? "Signing in..."
+              : roleTab === "reviewer"
+                ? "Sign in as reviewer"
+                : "Sign in as tester"}
+          </button>
+
+          <p className="muted" style={{ fontSize: "0.78rem", margin: 0 }}>
+            Test only systems you have written permission to assess.{" "}
+            <Link to="/register">Create account</Link>
+          </p>
+        </form>
+      </div>
     </div>
   );
 }
