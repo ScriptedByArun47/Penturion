@@ -381,6 +381,33 @@ class PortScanningAgent:
                     finally:
                         context.request_limiter.release(hostname)
 
+            # Emit live_host candidates for non-standard HTTP/HTTPS ports so A05 crawls them.
+            extra_live_hosts: list[AssetCandidate] = []
+            seen_live: set[str] = set()
+            for cand in candidates:
+                if cand.asset_type != "open_port":
+                    continue
+                port = cand.metadata.get("port")
+                host = cand.metadata.get("host")
+                svc = str(cand.metadata.get("service") or "").lower()
+                if not isinstance(port, int) or not isinstance(host, str):
+                    continue
+                if port in {80, 443}:
+                    continue
+                if port in {8000, 8080, 8443} or "http" in svc:
+                    scheme = "https" if port == 8443 or "https" in svc else "http"
+                    url_val = f"{scheme}://{host}:{port}/"
+                    if url_val not in seen_live:
+                        seen_live.add(url_val)
+                        extra_live_hosts.append(
+                            AssetCandidate(
+                                value=url_val,
+                                asset_type="live_host",
+                                metadata={"host": host, "port": port, "scheme": scheme, "source": "A04"},
+                            )
+                        )
+            candidates.extend(extra_live_hosts)
+
             return AgentResult(
                 agent_id=self.agent_id,
                 success=True,

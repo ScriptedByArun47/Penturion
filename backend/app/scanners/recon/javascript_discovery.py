@@ -15,6 +15,7 @@ from app.scanners.agent_result import AgentResult
 from app.scanners.base import ScanFinding
 from app.scanners.checks._http_helper import request_urls
 from app.scanners.executor import AgentExecutionCancelled
+from app.scanners.recon.parameter_discovery import extract_js_api_calls
 from app.scanners.scope import ScopeValidationError, validate_target_in_scope
 from app.scanners.transport.pinned_http import create_pinned_client
 
@@ -146,7 +147,8 @@ class JavaScriptDiscoveryAgent:
                         )
                     )
 
-            def add_endpoints(paths: list[str], source_url: str) -> None:
+            def add_endpoints(paths: list[str], source_url: str, js_body: str = "") -> None:
+                api_calls = {p: (m, keys) for p, m, keys in extract_js_api_calls(js_body)} if js_body else {}
                 for path in paths:
                     endpoint_url = urljoin(source_url, path)
                     if endpoint_url in seen_endpoints:
@@ -160,11 +162,17 @@ class JavaScriptDiscoveryAgent:
                     except ScopeValidationError:
                         continue
                     seen_endpoints.add(endpoint_url)
+                    ep_meta: dict[str, object] = {"source_js": source_url, "path": path}
+                    if path in api_calls:
+                        ep_method, ep_keys = api_calls[path]
+                        ep_meta["method"] = ep_method
+                        ep_meta["content_type"] = "application/json"
+                        ep_meta["form_params"] = ep_keys
                     candidates.append(
                         AssetCandidate(
                             value=endpoint_url,
                             asset_type="endpoint",
-                            metadata={"source_js": source_url, "path": path},
+                            metadata=ep_meta,
                         )
                     )
 
@@ -210,7 +218,7 @@ class JavaScriptDiscoveryAgent:
                             metadata=meta,
                         )
                     )
-                    add_endpoints(extracted, base_url)
+                    add_endpoints(extracted, base_url, script_body)
 
                 if len(js_targets) >= self._max_js_assets:
                     break
@@ -264,7 +272,7 @@ class JavaScriptDiscoveryAgent:
                                 metadata=meta,
                             )
                         )
-                        add_endpoints(extracted_paths, js_url)
+                        add_endpoints(extracted_paths, js_url, js_text)
                         add_tech_libs(_extract_js_libraries(js_url, js_text), js_url)
 
                         # Check for exposed .js.map source map when JS body was fetched

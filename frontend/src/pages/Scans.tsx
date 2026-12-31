@@ -71,9 +71,11 @@ const AGENT_GRAPH: AgentNodeDef[] = [
   { id: "A14", shortName: "Disclosure", fullName: "Info Disclosure", x: 470, y: 272, parents: ["A05"], edgeLabel: "URLs", scannerKeys: ["a14", "disclosure"] },
   { id: "A15", shortName: "Cookies", fullName: "Cookie Security", x: 470, y: 348, parents: ["A11"], edgeLabel: "cookies", scannerKeys: ["a15", "cookie"] },
 
-  // Column 4: secret & active parameter analysis
-  { id: "A10", shortName: "Secrets", fullName: "Secret Analysis", x: 675, y: 120, parents: ["A09"], edgeLabel: "script text", scannerKeys: ["a10", "secret"] },
-  { id: "A17", shortName: "Parameters", fullName: "Active Parameter Analysis", x: 675, y: 245, parents: ["A05", "A09"], edgeLabel: "endpoints", scannerKeys: ["a17", "param"] },
+  // Column 4: secret & active injection/parameter analysis
+  { id: "A10", shortName: "Secrets", fullName: "Secret Analysis", x: 675, y: 95, parents: ["A09"], edgeLabel: "script text", scannerKeys: ["a10", "secret"] },
+  { id: "A17", shortName: "Parameters", fullName: "Active Parameter Analysis", x: 675, y: 185, parents: ["A05", "A09"], edgeLabel: "endpoints", scannerKeys: ["a17", "param"] },
+  { id: "A18", shortName: "SQLi", fullName: "SQL Injection Detection", x: 675, y: 275, parents: ["A05", "A08", "A09"], edgeLabel: "inputs", scannerKeys: ["a18", "sql"] },
+  { id: "A19", shortName: "XSS", fullName: "XSS Detection", x: 675, y: 365, parents: ["A05", "A08", "A09"], edgeLabel: "inputs", scannerKeys: ["a19", "xss"] },
 ];
 
 const SEV_RANK: Record<string, number> = {
@@ -151,6 +153,7 @@ export default function Scans() {
   const [highlightImportant, setHighlightImportant] = useState(false);
   const [flowPaused, setFlowPaused] = useState(false);
   const [selectedAgentId, setSelectedAgentId] = useState<string>("A08");
+  const [hoveredAgentId, setHoveredAgentId] = useState<string | null>(null);
   const [replayPct, setReplayPct] = useState(100);
   const [replaying, setReplaying] = useState(false);
   const [zoomLevel, setZoomLevel] = useState(1);
@@ -624,7 +627,7 @@ export default function Scans() {
               ? `Scan ${selectedScan.id.slice(0, 8)} · ${
                   targetMap.get(selectedScan.target_id) ?? selectedScan.target_id
                 } · ${selectedScan.status}`
-              : "Launch and inspect 16-agent execution graphs."}
+              : "Launch and inspect 19-agent execution graphs."}
           </p>
         </div>
         <div className="page-actions">
@@ -687,7 +690,7 @@ export default function Scans() {
                   onChange={(e) => setScanType(e.target.value as "web" | "full")}
                   disabled={creating}
                 >
-                  <option value="full">Full (17 Agents)</option>
+                  <option value="full">Full (19 Agents)</option>
                   <option value="web">Web (Quick Headers)</option>
                 </select>
                 <button
@@ -1106,14 +1109,19 @@ export default function Scans() {
                             : `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`;
 
                           const onPath = activePath.has(node.id) && activePath.has(pid);
+                          const isHoveredEdge =
+                            hoveredAgentId !== null &&
+                            (pid === hoveredAgentId || node.id === hoveredAgentId);
                           const risk = agentRiskMap.get(node.id) ?? { count: 0, topSev: "none" };
                           const dimmed =
-                            highlightImportant && risk.topSev !== "critical" && risk.topSev !== "high";
-                          const strokeColor = onPath
-                            ? "var(--cov-selected-ring)"
-                            : dimmed
-                              ? "rgba(148,163,184,0.2)"
-                              : SEV_COLOR[risk.topSev] ?? "var(--success-color)";
+                            (highlightImportant && risk.topSev !== "critical" && risk.topSev !== "high") ||
+                            (hoveredAgentId !== null && !isHoveredEdge);
+                          const strokeColor =
+                            onPath || isHoveredEdge
+                              ? "var(--cov-selected-ring)"
+                              : dimmed
+                                ? "rgba(148,163,184,0.2)"
+                                : SEV_COLOR[risk.topSev] ?? "var(--success-color)";
 
                           const parentExec = execByAgent.get(pid);
                           const metricNum = parentExec?.assets_discovered ?? 0;
@@ -1125,7 +1133,7 @@ export default function Scans() {
 
                           const dashClass = flowPaused
                             ? "flow-edge-animated flow-edge-paused"
-                            : onPath
+                            : onPath || isHoveredEdge
                               ? "flow-edge-animated flow-edge-selected"
                               : nodeStatus === "running"
                                 ? "flow-edge-animated flow-edge-running"
@@ -1136,21 +1144,25 @@ export default function Scans() {
                               key={`${pid}-${node.id}`}
                               onClick={() => handleSelectAgent(node.id)}
                               className="edge-fade-enter"
-                              style={{ cursor: "pointer", opacity: dimmed ? 0.25 : 1 }}
+                              style={{
+                                cursor: "pointer",
+                                opacity: dimmed ? 0.25 : 1,
+                                transition: "opacity 200ms ease",
+                              }}
                             >
                               <path
                                 d={d}
                                 fill="none"
                                 stroke={strokeColor}
-                                strokeWidth={onPath ? 2.5 : 1.5}
-                                strokeOpacity={0.35}
+                                strokeWidth={onPath || isHoveredEdge ? 2.5 : 1.5}
+                                strokeOpacity={isHoveredEdge ? 0.6 : 0.35}
                                 className="edge-path-transition"
                               />
                               <path
                                 d={d}
                                 fill="none"
                                 stroke={strokeColor}
-                                strokeWidth={onPath ? 3.5 : 3}
+                                strokeWidth={onPath || isHoveredEdge ? 3.5 : 3}
                                 className={`edge-path-transition ${dashClass}`}
                               />
                               {badgeText && (
@@ -1185,12 +1197,23 @@ export default function Scans() {
                         const risk = agentRiskMap.get(node.id) ?? { count: 0, topSev: "none" };
                         const liveStatus = agentStatusMap.get(node.id) ?? "pending";
                         const isSelected = selectedAgentId === node.id;
+                        const isHovered = hoveredAgentId === node.id;
+                        const isNeighborOfHovered =
+                          hoveredAgentId !== null &&
+                          (isHovered ||
+                            node.parents.includes(hoveredAgentId) ||
+                            Boolean(
+                              AGENT_GRAPH.find((h) => h.id === hoveredAgentId)?.parents.includes(
+                                node.id,
+                              ),
+                            ));
                         const visibleByReplay = replayPct >= ((idx + 1) / AGENT_GRAPH.length) * 100;
                         if (!visibleByReplay) return null;
                         if (isSelectedScanLive && liveStatus === "pending") return null;
 
                         const dimmed =
-                          highlightImportant && risk.topSev !== "critical" && risk.topSev !== "high";
+                          (highlightImportant && risk.topSev !== "critical" && risk.topSev !== "high") ||
+                          (hoveredAgentId !== null && !isNeighborOfHovered && !isSelected);
                         const accentColor =
                           liveStatus === "running"
                             ? "var(--info-color)"
@@ -1217,10 +1240,14 @@ export default function Scans() {
                             key={node.id}
                             transform={`translate(${node.x}, ${node.y})`}
                             onClick={() => handleSelectAgent(node.id)}
+                            onMouseEnter={() => setHoveredAgentId(node.id)}
+                            onMouseLeave={() =>
+                              setHoveredAgentId((prev) => (prev === node.id ? null : prev))
+                            }
                             style={{
                               cursor: "pointer",
                               opacity: dimmed ? 0.25 : 1,
-                              transition: "opacity 350ms ease",
+                              transition: "opacity 200ms ease",
                             }}
                           >
                             <g
@@ -1245,17 +1272,21 @@ export default function Scans() {
                                 rx={26}
                                 fill="url(#agentCardGrad)"
                                 stroke={
-                                  isSelected
+                                  isSelected || isHovered
                                     ? "var(--cov-selected-ring)"
                                     : isCritOrHigh
                                       ? "var(--critical-color)"
                                       : accentColor
                                 }
-                                strokeOpacity={isSelected ? 1 : isCritOrHigh ? 0.75 : 0.45}
-                                strokeWidth={isSelected ? 3 : 1.25}
+                                strokeOpacity={
+                                  isSelected || isHovered ? 1 : isCritOrHigh ? 0.75 : 0.45
+                                }
+                                strokeWidth={isSelected ? 3 : isHovered ? 2.25 : 1.25}
                                 className="agent-node-surface"
                                 style={{
-                                  filter: "drop-shadow(0 2px 6px rgba(0, 0, 0, 0.16))",
+                                  filter: isHovered
+                                    ? "drop-shadow(0 4px 12px rgba(56, 189, 248, 0.28))"
+                                    : "drop-shadow(0 2px 6px rgba(0, 0, 0, 0.16))",
                                 }}
                               />
                               <circle

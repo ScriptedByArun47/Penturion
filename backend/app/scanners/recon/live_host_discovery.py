@@ -202,13 +202,21 @@ class LiveHostDiscoveryAgent:
         if not hostnames:
             return AgentResult(agent_id=self.agent_id, success=True)
 
+        # Preserve explicit scheme/port when scanning a URL target (e.g. https://host:4280/)
+        explicit_url_probes: list[str] = []
+        if context.target_type == "url":
+            parsed_target = urlsplit(context.target)
+            if parsed_target.port is not None and parsed_target.scheme in {"http", "https"}:
+                explicit_url_probes.append(f"{parsed_target.scheme.lower()}://{parsed_target.netloc}/")
+
         # 1. Optional ProjectDiscovery httpx CLI probe when no custom client_factory is injected
         if self._enable_external_tool and not self._custom_client:
             rate_limit = int(context.metadata.get("requests_per_second") or 15)
             http_timeout = int(context.metadata.get("http_timeout_seconds") or 10)
             runner = self._httpx_runner or _run_httpx_cli
+            httpx_targets = explicit_url_probes or hostnames
             httpx_lines = runner(
-                hostnames,
+                httpx_targets,
                 float(context.timeout_seconds),
                 rate_limit,
                 http_timeout,
@@ -245,13 +253,17 @@ class LiveHostDiscoveryAgent:
                     if not host_matches_domain(hostname, root):
                         continue
 
-                for scheme in ("https", "http"):
+                for probe_url in (
+                    explicit_url_probes
+                    if explicit_url_probes
+                    else [f"{scheme}://{hostname}/" for scheme in ("https", "http")]
+                ):
+                    parsed_probe = urlsplit(probe_url)
+                    scheme = parsed_probe.scheme
                     if context.cancel_event.is_set():
                         raise AgentExecutionCancelled(
                             "Live host discovery was cancelled."
                         )
-
-                    probe_url = f"{scheme}://{hostname}/"
                     try:
                         validate_target_in_scope(
                             probe_url,

@@ -92,11 +92,8 @@ def test_a17_detects_open_redirect_reflection_and_db_error():
     assert result.agent_id == "A17"
     titles = {f.title: f for f in result.findings}
     assert "Open redirect via 'next' parameter" in titles
-    assert "Unencoded input reflection in 'q' (XSS risk)" in titles
-    assert "Database error triggered via 'q' (SQLi risk)" in titles
-    assert titles["Database error triggered via 'q' (SQLi risk)"].severity == "high"
-    # /logout should have been skipped
-    assert len(result.findings) == 3
+    # SQLi & XSS are handled by dedicated A18 & A19 agents; /logout is skipped
+    assert len(result.findings) == 1
 
 
 def test_a17_authenticated_post_forms_and_two_user_idor():
@@ -166,19 +163,10 @@ def test_a17_authenticated_post_forms_and_two_user_idor():
     titles = {f.title: f for f in result.findings}
     assert "Potential IDOR / Broken Access Control across user sessions" in titles
     assert titles["Potential IDOR / Broken Access Control across user sessions"].severity == "high"
-    assert "Unencoded POST input reflection in 'bio' (XSS risk)" in titles
 
 
-def test_a17_detects_boolean_sqli_ssti_and_path_traversal():
+def test_a17_detects_ssti_and_path_traversal():
     def handler(req: httpx.Request) -> httpx.Response:
-        if req.url.path == "/items":
-            id_val = req.url.params.get("id", "")
-            if id_val == "12" or id_val == "12 AND 1=1":
-                return httpx.Response(200, text="Item #12: Widget Pro - In Stock " * 3)
-            if id_val == "12 AND 1=2":
-                return httpx.Response(200, text="No item found.")
-            return httpx.Response(200, text="Item #12: Widget Pro - In Stock " * 3)
-
         if req.url.path == "/greet":
             name = req.url.params.get("name", "")
             if name == "{{73*191}}":
@@ -202,7 +190,6 @@ def test_a17_detects_boolean_sqli_ssti_and_path_traversal():
     ).execute(
         make_context(
             (
-                "https://app.example.com/items?id=12",
                 "https://app.example.com/greet?name=guest",
                 "https://app.example.com/download?file=report.pdf",
             )
@@ -211,8 +198,6 @@ def test_a17_detects_boolean_sqli_ssti_and_path_traversal():
 
     assert result.success is True
     titles = {f.title: f for f in result.findings}
-    assert "Potential boolean-based blind SQLi in 'id'" in titles
-    assert titles["Potential boolean-based blind SQLi in 'id'"].severity == "high"
     assert "Potential Server-Side Template Injection (SSTI) in 'name'" in titles
     assert titles["Potential Server-Side Template Injection (SSTI) in 'name'"].severity == "critical"
     assert "Path traversal / arbitrary file read via 'file'" in titles
@@ -327,7 +312,6 @@ def test_a17_probes_json_api_body_and_path_segment_idor():
     assert result.success is True
     titles = {f.title: f for f in result.findings}
     assert "Potential IDOR / Broken Access Control on path resource" in titles
-    assert "Database error triggered via POST 'username' (SQLi risk)" in titles
 
 
 

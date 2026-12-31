@@ -6,8 +6,8 @@ from threading import Event
 import httpx
 
 from app.scanners.agent_context import AgentExecutionContext, DiscoveredAsset
-from app.scanners.checks.active_parameter_analysis import ActiveParameterAnalysisAgent
 from app.scanners.checks.sensitive_file_discovery import SensitiveFileDiscoveryAgent
+from app.scanners.checks.xss_detection import XSSDetectionAgent
 
 
 class FakeLimiter:
@@ -178,13 +178,14 @@ def test_a08_openapi_endpoints_feed_a17_parameter_analysis():
         for c in a08_res.asset_candidates
     )
 
-    a17_res = ActiveParameterAnalysisAgent(
+    a19_res = XSSDetectionAgent(
         client_factory=factory,
+        enable_browser_validation=False,
         enable_external_tool=False,
     ).execute(make_context(extra_assets=discovered))
 
-    assert a17_res.success is True
+    assert a19_res.success is True
     assert any(
-        "reflection" in f.title.lower() and "filter" in f.title.lower()
-        for f in a17_res.findings
+        "xss" in f.title.lower() and "filter" in f.title.lower()
+        for f in a19_res.findings
     )

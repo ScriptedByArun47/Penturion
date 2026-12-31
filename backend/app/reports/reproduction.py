@@ -131,7 +131,7 @@ def _synthesize_steps(finding: Finding, evidence: dict[str, Any], poc_curl: str 
     param = evidence.get("parameter")
     title_l = finding.title.lower()
 
-    if finding.scanner_name == "A17" and url:
+    if finding.scanner_name in {"A17", "A18", "A19"} and url:
         if "idor" in title_l:
             return [
                 f"Authenticate as User A and send a request to {url} (observed HTTP {evidence.get('primary_status', 200)}).",

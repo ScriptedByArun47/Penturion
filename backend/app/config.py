@@ -16,6 +16,8 @@ class Settings(BaseSettings):
     data_dir: Path = PROJECT_ROOT / "data"
     log_level: str = "INFO"
     tools_bin_dir: str | None = None
+    bugbounty_tools_dir: str = "/opt/bugbounty"
+    bugbounty_python_path: str = "/opt/bb-venv/bin/python"
     directory_wordlist_path: str | None = None
     cve_feed_path: str | None = None
     jwt_secret_key: str

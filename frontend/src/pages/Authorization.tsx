@@ -23,6 +23,92 @@ function daysUntil(iso?: string | null): number | null {
   return Math.max(0, Math.ceil(diff / (1000 * 60 * 60 * 24)));
 }
 
+function extractUrlsFromInScope(inScope: unknown[]): string[] {
+  const urls: string[] = [];
+  for (const item of inScope) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    if (typeof record.base_url === "string" && record.base_url.trim()) {
+      urls.push(record.base_url.trim());
+    } else if (typeof record.url === "string" && record.url.trim()) {
+      urls.push(record.url.trim());
+    }
+  }
+  return Array.from(new Set(urls));
+}
+
+function extractHostsFromInScope(inScope: unknown[]): string[] {
+  const hosts: string[] = [];
+  for (const item of inScope) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    if (typeof record.host === "string" && record.host.trim()) {
+      hosts.push(record.host.trim());
+    } else if (typeof record.target === "string" && record.target.trim()) {
+      hosts.push(record.target.trim());
+    }
+  }
+  return Array.from(new Set(hosts));
+}
+
+function buildRequestedScope(rawInput: string, target?: Target): string {
+  const fallback = target?.value ? [target.value] : [];
+  const trimmed = rawInput.trim();
+  if (!trimmed) {
+    return JSON.stringify(fallback);
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (Array.isArray(parsed)) {
+      const entries = Array.from(
+        new Set(
+          parsed
+            .filter((entry): entry is string => typeof entry === "string")
+            .map((entry) => entry.trim())
+            .filter(Boolean),
+        ),
+      );
+      if (entries.length > 0) {
+        return JSON.stringify(entries);
+      }
+    } else if (parsed && typeof parsed === "object") {
+      const record = parsed as Record<string, unknown>;
+      if (Array.isArray(record.in_scope)) {
+        if (target?.target_type === "url") {
+          const urls = extractUrlsFromInScope(record.in_scope);
+          const matching = urls.filter((u) => {
+            try {
+              const candidate = new URL(u);
+              const registered = new URL(target.value);
+              return (
+                candidate.protocol === registered.protocol &&
+                candidate.hostname.toLowerCase() === registered.hostname.toLowerCase() &&
+                candidate.port === registered.port &&
+                (candidate.pathname || "/") === (registered.pathname || "/")
+              );
+            } catch {
+              return false;
+            }
+          });
+          if (matching.length > 0) {
+            return JSON.stringify(matching);
+          }
+        } else {
+          const hosts = extractHostsFromInScope(record.in_scope);
+          if (hosts.length > 0) {
+            return JSON.stringify(hosts);
+          }
+        }
+      }
+    }
+  } catch {
+    // Plain-text notes are not a JSON scope array; fall back to the selected target.
+  }
+
+  return JSON.stringify(fallback);
+}
+
 export default function Authorization() {
   const { user, isReviewer } = useAuth();
   const [searchParams] = useSearchParams();
@@ -138,20 +224,11 @@ export default function Authorization() {
     setError(null);
     setNotice(null);
     try {
-      const targetVal = targetById.get(targetId)?.value ?? targetId;
-      const scopeSummary =
-        scope.trim() ||
-        [
-          targetVal,
-          testingStarts && testingEnds ? `${testingStarts} to ${testingEnds}` : "",
-          ownerContact.trim() ? `contact: ${ownerContact.trim()}` : "",
-        ]
-          .filter(Boolean)
-          .join(" · ");
+      const selectedTarget = targetById.get(targetId);
       const created = await createAuthorizationRequest({
         target_id: targetId,
         evidence_reference: evidence.trim(),
-        requested_scope: scopeSummary,
+        requested_scope: buildRequestedScope(scope, selectedTarget),
         requested_by: user.email,
       });
       setRequests((prev) => [created, ...prev]);
@@ -340,7 +417,17 @@ export default function Authorization() {
                           aria-label="Attach evidence file name"
                           onChange={(e) => {
                             const file = e.target.files?.[0];
-                            if (file) setEvidence(file.name);
+                            if (!file) return;
+                            setEvidence(file.name);
+                            if (
+                              !scope.trim() &&
+                              (file.name.toLowerCase().endsWith(".json") ||
+                                file.type === "application/json")
+                            ) {
+                              void file.text().then((text) => {
+                                setScope(text);
+                              });
+                            }
                           }}
                           style={{ display: "none" }}
                         />

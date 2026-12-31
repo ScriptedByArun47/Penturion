@@ -157,3 +157,30 @@ def test_a03_parses_httpx_jsonl_and_emits_technologies():
     assert live_hosts[0].metadata["title"] == "App Portal"
     assert live_hosts[0].metadata["source"] == "httpx"
     assert {t.value for t in techs} == {"Nginx", "React"}
+
+
+def test_a03_preserves_explicit_port_on_url_target():
+    probed_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        probed_urls.append(str(request.url))
+        return httpx.Response(200, text="ok")
+
+    transport = httpx.MockTransport(handler)
+    agent = LiveHostDiscoveryAgent(
+        client_factory=lambda timeout: httpx.Client(transport=transport, timeout=timeout)
+    )
+    ctx = AgentExecutionContext(
+        scan_id="scan-a03-port",
+        target="https://app.example.com:4280/",
+        target_type="url",
+        authorized_value="https://app.example.com:4280/",
+        timeout_seconds=30,
+        cancel_event=Event(),
+        request_limiter=FakeLimiter(),
+    )
+    result = agent.execute(ctx)
+    assert result.success is True
+    assert probed_urls == ["https://app.example.com:4280/"]
+    assert result.asset_candidates[0].value == "https://app.example.com:4280/"
+

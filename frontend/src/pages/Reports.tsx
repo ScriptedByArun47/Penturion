@@ -408,9 +408,9 @@ export default function Reports() {
                 <section>
                   <h4 style={{ margin: "0 0 6px", fontSize: "0.98rem" }}>3. Method</h4>
                   <p className="muted" style={{ margin: 0, fontSize: "0.88rem", lineHeight: 1.5 }}>
-                    Penturion executed its multi-agent pipeline (A01–A17): passive subdomain &amp; DNS enumeration,
+                    Penturion executed its multi-agent pipeline (A01–A19): passive subdomain &amp; DNS enumeration,
                     live-host &amp; port probing, web crawling, technology &amp; TLS inspection, directory/secret
-                    discovery, CVE matching, and safe active parameter verification.
+                    discovery, CVE matching, and dedicated SQLi, XSS, and parameter verification.
                   </p>
                 </section>
 

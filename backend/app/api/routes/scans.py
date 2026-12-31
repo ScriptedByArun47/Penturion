@@ -292,9 +292,13 @@ def get_scan_coverage(
         not_covered.append("Login and session handling (unauthenticated scan)")
         not_covered.append("Two-user Access Control / IDOR")
     if scan.scan_type == "web":
-        not_covered.append("Full 17-agent pipeline (Web profile ran HTTP headers only)")
+        not_covered.append("Full 19-agent pipeline (Web profile ran HTTP headers only)")
     if "A17" not in exec_map:
-        not_covered.append("Active parameter fuzzing (SQLi / XSS / Open Redirect)")
+        not_covered.append("Active parameter fuzzing (Open Redirect / SSRF / SSTI)")
+    if "A18" not in exec_map:
+        not_covered.append("SQL Injection detection (Error / Boolean / Time-based)")
+    if "A19" not in exec_map:
+        not_covered.append("XSS detection (Reflected / Stored / DOM-based)")
 
     return ScanCoverageResponse(
         scan_id=scan_id,

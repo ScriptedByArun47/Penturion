@@ -303,7 +303,7 @@ def generate_scan_pdf_report(
                 ["Start time:", start_str],
                 ["Finish time:", end_str],
                 ["Scan duration:", dur_str],
-                ["Tests performed:", f"{len(exec_list) or 17}/17 agents"],
+                ["Tests performed:", f"{len(exec_list) or 19}/19 agents"],
                 ["Scan status:", scan_status.capitalize()],
                 ["Project:", project_name],
             ],

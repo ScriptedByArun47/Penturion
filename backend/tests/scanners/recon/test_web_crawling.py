@@ -147,3 +147,79 @@ def test_a05_authenticated_crawl_sends_auth_headers_and_extracts_post_forms():
     assert endpoints[0].value == "https://app.example.com/api/profile"
     assert endpoints[0].metadata["method"] == "POST"
     assert endpoints[0].metadata["form_params"] == ["email", "role"]
+
+
+def test_a05_merges_katana_and_a07_directories_with_html_form_extraction():
+    from app.scanners.registry import AGENT_REGISTRY
+
+    assert "A07" in AGENT_REGISTRY["A05"].dependencies
+    assert "A08" in AGENT_REGISTRY["A17"].dependencies
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/admin":
+            return httpx.Response(
+                200,
+                text='<form action="/admin/users" method="POST"><input type="hidden" name="org_id" value="7"><input name="q"></form>',
+            )
+        if req.url.path == "/search":
+            return httpx.Response(
+                200,
+                text='<form action="/search/run" method="GET"><input name="term" value="abc"></form>',
+            )
+        return httpx.Response(200, text="<html><body>Home</body></html>")
+
+    transport = httpx.MockTransport(handler)
+    factory = lambda timeout: httpx.Client(transport=transport, timeout=timeout)
+
+    katana_lines = [
+        json.dumps(
+            {
+                "request": {
+                    "endpoint": "https://app.example.com/search",
+                    "source": "https://app.example.com/",
+                    "tag": "a",
+                }
+            }
+        )
+    ]
+
+    assets = (
+        DiscoveredAsset(
+            value="https://app.example.com/",
+            asset_type="live_host",
+            source_agent="A03",
+            discovered_at=datetime.now(timezone.utc),
+            scope_status="in_scope",
+        ),
+        DiscoveredAsset(
+            value="https://app.example.com/admin",
+            asset_type="directory",
+            source_agent="A07",
+            discovered_at=datetime.now(timezone.utc),
+            scope_status="in_scope",
+        ),
+    )
+    ctx = AgentExecutionContext(
+        scan_id="scan-merge-crawl",
+        target="example.com",
+        target_type="domain",
+        authorized_value="example.com",
+        timeout_seconds=30,
+        cancel_event=Event(),
+        request_limiter=FakeLimiter(),
+        discovered_assets=assets,
+    )
+
+    result = WebCrawlingAgent(
+        client_factory=factory,
+        enable_external_tool=True,
+        katana_runner=lambda urls, depth, timeout: katana_lines,
+    ).execute(ctx)
+
+    assert result.success is True
+    by_val = {c.value: c for c in result.asset_candidates}
+    assert "https://app.example.com/admin/users" in by_val
+    assert by_val["https://app.example.com/admin/users"].metadata["form_params"] == ["org_id", "q"]
+    assert by_val["https://app.example.com/admin/users"].metadata["input_locations"]["org_id"] == "hidden"
+    assert "https://app.example.com/search/run?term=abc" in by_val
+

@@ -12,7 +12,7 @@ import time
 from collections import deque
 from pathlib import Path
 from typing import Callable
-from urllib.parse import urldefrag, urljoin, urlsplit
+from urllib.parse import urldefrag, urlencode, urljoin, urlsplit
 
 import httpx
 
@@ -20,6 +20,7 @@ from app.scanners.agent_context import AgentExecutionContext, AssetCandidate
 from app.scanners.agent_result import AgentResult
 from app.scanners.checks._http_helper import collect_target_urls, request_urls
 from app.scanners.executor import AgentExecutionCancelled
+from app.scanners.recon.parameter_discovery import ExtractedForm, extract_html_inputs
 from app.scanners.scope import ScopeValidationError, validate_target_in_scope
 from app.scanners.tool_runner import resolve_tool_binary
 from app.scanners.transport.pinned_http import create_pinned_client
@@ -188,9 +189,27 @@ class WebCrawlingAgent:
             raise AgentExecutionCancelled("Web crawling was cancelled.")
 
         try:
-            # 1. Optional Katana crawl when no custom client_factory is injected
-            if self._enable_external_tool and self._client_factory is None:
-                seed_urls = collect_target_urls(context)
+            # Collect A07 discovered directories so A05 can crawl them for forms and links.
+            dir_seeds: list[str] = []
+            for asset in context.discovered_assets:
+                if asset.scope_status not in (None, "in_scope"):
+                    continue
+                if asset.asset_type == "directory":
+                    try:
+                        validate_target_in_scope(
+                            asset.value,
+                            context.authorized_value,
+                            context.target_type,
+                        )
+                    except ScopeValidationError:
+                        continue
+                    if asset.value not in dir_seeds:
+                        dir_seeds.append(asset.value)
+
+            # 1. Optional Katana crawl (merged with HTML form extraction below)
+            katana_candidates: list[AssetCandidate] = []
+            if self._enable_external_tool and (self._katana_runner is not None or self._client_factory is None):
+                seed_urls = list(dict.fromkeys([*collect_target_urls(context), *dir_seeds]))
                 if seed_urls:
                     if self._katana_runner is not None:
                         katana_lines = self._katana_runner(
@@ -216,15 +235,15 @@ class WebCrawlingAgent:
                             auth_headers=auth_hdrs,
                         )
                     if katana_lines is not None:
-                        return AgentResult(
-                            agent_id=self.agent_id,
-                            success=True,
-                            asset_candidates=tuple(
-                                parse_katana_jsonl(katana_lines, context, self._max_urls)
-                            ),
-                        )
+                        katana_candidates = parse_katana_jsonl(katana_lines, context, self._max_urls)
+                        if self._katana_runner is not None and self._client_factory is None:
+                            return AgentResult(
+                                agent_id=self.agent_id,
+                                success=True,
+                                asset_candidates=tuple(katana_candidates),
+                            )
 
-            # 2. Pure-Python BFS crawler fallback (depth 1 -> max_depth)
+            # 2. Python HTML form/link extraction + BFS crawler (also inspects Katana & A07 pages)
             responses = request_urls(
                 context=context,
                 method="GET",
@@ -232,10 +251,23 @@ class WebCrawlingAgent:
                 cancel_message="Web crawling was cancelled.",
             )
 
-            seen_urls: set[str] = set()
+            seen_assets: set[tuple[str, str, str]] = set()
             candidates: list[AssetCandidate] = []
             frontier: deque[tuple[str, int]] = deque()
             visited_pages: set[str] = {url for url, _ in responses}
+
+            for d_url in dir_seeds:
+                if d_url not in visited_pages:
+                    frontier.append((d_url, 1))
+
+            for k_cand in katana_candidates:
+                k_method = str(k_cand.metadata.get("method") or "GET").upper()
+                k_key = (k_cand.asset_type, k_method, k_cand.value)
+                if k_key not in seen_assets and len(candidates) < self._max_urls:
+                    seen_assets.add(k_key)
+                    candidates.append(k_cand)
+                if k_cand.asset_type == "url" and k_cand.value not in visited_pages:
+                    frontier.append((k_cand.value, 1))
 
             def add_candidate(
                 raw_ref: str,
@@ -247,7 +279,11 @@ class WebCrawlingAgent:
                 if len(candidates) >= self._max_urls:
                     return
                 resolved, _ = urldefrag(urljoin(base_url, raw_ref.strip()))
-                if not resolved or resolved in seen_urls:
+                if not resolved:
+                    return
+                method_key = str((extra_meta or {}).get("method") or "GET").upper()
+                dedup_key = (asset_type, method_key, resolved)
+                if dedup_key in seen_assets:
                     return
                 try:
                     validate_target_in_scope(
@@ -257,7 +293,7 @@ class WebCrawlingAgent:
                     )
                 except ScopeValidationError:
                     return
-                seen_urls.add(resolved)
+                seen_assets.add(dedup_key)
                 meta: dict[str, object] = {"discovered_from": base_url}
                 if extra_meta:
                     meta.update(extra_meta)
@@ -271,13 +307,44 @@ class WebCrawlingAgent:
                 if asset_type == "url" and depth < self._max_depth and resolved not in visited_pages:
                     frontier.append((resolved, depth + 1))
 
+            def process_html_page(page_url: str, html_body: str, depth: int) -> None:
+                links, forms = extract_html_inputs(html_body)
+                for href in links:
+                    add_candidate(href, page_url, "url", depth)
+                for form in forms:
+                    raw_action = form.action or page_url
+                    resolved_action, _ = urldefrag(urljoin(page_url, raw_action))
+                    field_names = [f.name for f in form.fields]
+                    defaults = {f.name: f.default_value for f in form.fields}
+                    input_types = {f.name: f.input_type for f in form.fields}
+                    input_locs = {f.name: f.location for f in form.fields}
+
+                    if form.method == "GET" and field_names:
+                        qs = urlencode([(f.name, f.default_value) for f in form.fields])
+                        sep = "&" if "?" in resolved_action else "?"
+                        target_ref = f"{resolved_action}{sep}{qs}"
+                    else:
+                        target_ref = resolved_action
+
+                    extra: dict[str, object] | None = None
+                    if field_names or form.method != "GET" or form.attributes:
+                        extra = {
+                            "method": form.method,
+                            "form_action": resolved_action,
+                            "content_type": form.enctype,
+                        }
+                        if field_names:
+                            extra["form_params"] = field_names
+                            extra["default_values"] = defaults
+                            extra["input_types"] = input_types
+                            extra["input_locations"] = input_locs
+                        if form.attributes:
+                            extra["form_attributes"] = form.attributes
+                    add_candidate(target_ref, page_url, "endpoint", depth, extra)
+
             for base_url, response in responses:
                 body = response.text or ""
-                for match in LINK_RE.finditer(body):
-                    add_candidate(match.group(1), base_url, "url", 1)
-                for action, method, fields in _extract_forms(body):
-                    extra = {"method": method, "form_params": fields} if fields or method != "GET" else None
-                    add_candidate(action, base_url, "endpoint", 1, extra)
+                process_html_page(base_url, body, 1)
 
             raw_auth = context.metadata.get("auth_headers")
             auth_headers: dict[str, str] | None = (
@@ -314,15 +381,7 @@ class WebCrawlingAgent:
                                 else client.get(next_url)
                             )
                             if resp.status_code == 200 and resp.text:
-                                for match in LINK_RE.finditer(resp.text):
-                                    add_candidate(match.group(1), next_url, "url", depth)
-                                for action, method, fields in _extract_forms(resp.text):
-                                    extra = (
-                                        {"method": method, "form_params": fields}
-                                        if fields or method != "GET"
-                                        else None
-                                    )
-                                    add_candidate(action, next_url, "endpoint", depth, extra)
+                                process_html_page(next_url, resp.text, depth)
                         except httpx.HTTPError:
                             continue
                         finally:

@@ -194,7 +194,7 @@ export default function Projects() {
           <span className="kpi-value kpi-value-approved">{activeCount}</span>
           <span className="kpi-label">Active</span>
         </div>
-        <div className="kpi-card">
+        <div className="kpi-card kpi-card-info">
           <span className="kpi-value">{targets.length}</span>
           <span className="kpi-label">Targets</span>
         </div>
@@ -293,7 +293,7 @@ export default function Projects() {
                         <td>{st.scanCount}</td>
                         <td>{st.findingCount}</td>
                         <td><StatusBadge label={p.status} /></td>
-                        <td className="muted mono">{p.created_at.slice(0, 10)}</td>
+                        <td className="muted mono" style={{ whiteSpace: "nowrap" }}>{p.created_at.slice(0, 10)}</td>
                       </tr>
                     );
                   })}

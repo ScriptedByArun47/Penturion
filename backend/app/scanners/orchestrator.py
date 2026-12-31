@@ -22,6 +22,8 @@ from app.scanners.checks.security_headers import SecurityHeadersAgent
 from app.scanners.checks.technology_fingerprinting import TechnologyFingerprintingAgent
 from app.scanners.checks.tls_configuration import TLSConfigurationAgent
 from app.scanners.checks.sensitive_file_discovery import SensitiveFileDiscoveryAgent
+from app.scanners.checks.sql_injection import SQLInjectionDetectionAgent
+from app.scanners.checks.xss_detection import XSSDetectionAgent
 from app.scanners.executor import AgentExecutor, SecurityAgent
 from app.scanners.recon.crtsh_provider import CrtShSubdomainProvider
 from app.scanners.recon.directory_discovery import DirectoryDiscoveryAgent
@@ -55,6 +57,8 @@ def build_default_agent_implementations() -> dict[str, SecurityAgent]:
         "A15": CookieSecurityAgent(),
         "A16": HTTPMethodAnalysisAgent(),
         "A17": ActiveParameterAnalysisAgent(),
+        "A18": SQLInjectionDetectionAgent(),
+        "A19": XSSDetectionAgent(),
     }
 
 
