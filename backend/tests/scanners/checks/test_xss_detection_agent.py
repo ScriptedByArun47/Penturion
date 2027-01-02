@@ -302,3 +302,52 @@ def test_xsstrike_path_resolution_parser_and_deduplication(monkeypatch):
     assert result.metadata["external_tool"] == "xsstrike"
     assert result.metadata["external_tool_available"] is True
 
+
+def test_a19_scans_a07_directory_assets_for_dom_xss():
+    assert "A07" in AGENT_REGISTRY["A19"].dependencies
+    assert "directories" in AGENT_REGISTRY["A19"].input_types
+
+    dir_asset = DiscoveredAsset(
+        value="https://app.example.com/admin/",
+        asset_type="directory",
+        source_agent="A07",
+        discovered_at=datetime.now(timezone.utc),
+        scope_status="in_scope",
+    )
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/admin/":
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html"},
+                text="<script>const q = location.hash; document.getElementById('out').innerHTML = q;</script>",
+            )
+        return httpx.Response(404, text="not found")
+
+    transport = httpx.MockTransport(handler)
+    factory = lambda timeout: httpx.Client(transport=transport, timeout=timeout)
+
+    ctx = AgentExecutionContext(
+        scan_id="scan-a19-a07-dom",
+        target="example.com",
+        target_type="domain",
+        authorized_value="example.com",
+        timeout_seconds=30,
+        cancel_event=Event(),
+        request_limiter=FakeLimiter(),
+        discovered_assets=(dir_asset,),
+    )
+
+    result = XSSDetectionAgent(
+        client_factory=factory,
+        enable_browser_validation=False,
+        enable_external_tool=False,
+    ).execute(ctx)
+
+    assert result.success is True
+    assert any(
+        f.evidence.get("xss_type") == "dom" and "/admin/" in f.evidence.get("url", "")
+        for f in result.findings
+    )
+
+

@@ -4,6 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import inspect, text
 
+from app.api.routes.admin import router as admin_router
 from app.api.routes.auth import router as auth_router
 from app.api.routes.authorization import router as authorization_router
 from app.api.routes.findings import router as findings_router
@@ -13,6 +14,7 @@ from app.api.routes.scans import router as scans_router
 from app.api.routes.settings import router as settings_router
 from app.api.routes.targets import router as targets_router
 from app.core.database import Base, engine
+from app.models import admin_telemetry as _admin_telemetry_models  # noqa: F401
 from app.models.user_settings import UserSettings  # noqa: F401
 
 
@@ -87,3 +89,4 @@ app.include_router(scans_router, prefix="/api/v1")
 app.include_router(findings_router, prefix="/api/v1")
 app.include_router(reports_router, prefix="/api/v1")
 app.include_router(settings_router, prefix="/api/v1")
+app.include_router(admin_router, prefix="/api/v1")

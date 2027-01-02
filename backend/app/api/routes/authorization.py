@@ -1,9 +1,10 @@
 """API endpoints for authorization requests."""
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_current_user, require_reviewer
+from app.services.telemetry_service import record_audit_log
 from app.core.database import get_db
 from app.models.user import User
 from app.schemas.authorization import (
@@ -99,6 +100,7 @@ def get_request(
 def review_request(
     request_id: str,
     review_data: AuthorizationReview,
+    http_request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_reviewer),
 ):
@@ -129,6 +131,17 @@ def review_request(
             detail="Authorization request not found",
         )
 
+    record_audit_log(
+        db,
+        user_id=current_user.id,
+        user_email=current_user.email,
+        action="approval",
+        target_item=f"Authorization {request.status}: {request.requested_scope}",
+        ip_address=http_request.client.host if http_request.client else None,
+        metadata={"request_id": request.id, "target_id": request.target_id, "decision": request.status},
+    )
+    db.commit()
+
     return request
 
 @router.patch(
@@ -137,6 +150,7 @@ def review_request(
 )
 def revoke_request(
     request_id: str,
+    http_request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_reviewer),
 ):
@@ -166,5 +180,16 @@ def revoke_request(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Authorization request not found",
         )
+
+    record_audit_log(
+        db,
+        user_id=current_user.id,
+        user_email=current_user.email,
+        action="approval",
+        target_item=f"Authorization revoked: {request.requested_scope}",
+        ip_address=http_request.client.host if http_request.client else None,
+        metadata={"request_id": request.id, "target_id": request.target_id, "decision": "revoked"},
+    )
+    db.commit()
 
     return request

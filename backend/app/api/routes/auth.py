@@ -1,10 +1,11 @@
 """Registration and login endpoints for PENTURION."""
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_current_user
 from app.models.user import User
+from app.services.telemetry_service import record_audit_log
 
 from app.core.database import get_db
 from app.schemas.auth import (
@@ -45,11 +46,12 @@ def register(
 @router.post("/login", response_model=TokenResponse)
 def login(
     data: UserLogin,
+    request: Request,
     db: Session = Depends(get_db),
 ):
     """Authenticate a user and issue an access token."""
     try:
-        _, token = authenticate_user(
+        user, token = authenticate_user(
             db,
             str(data.email),
             data.password,
@@ -60,6 +62,17 @@ def login(
             detail="Invalid email or password.",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+    role_label = "Tester" if user.role in {"user", "tester"} else user.role.title()
+    record_audit_log(
+        db,
+        user_id=user.id,
+        user_email=user.email,
+        action="sign_in",
+        target_item=f"{role_label} account",
+        ip_address=request.client.host if request.client else None,
+    )
+    db.commit()
 
     return TokenResponse(
         access_token=token,

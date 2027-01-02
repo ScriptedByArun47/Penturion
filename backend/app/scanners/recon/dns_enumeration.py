@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from threading import Event
 from typing import Callable, Protocol
+from urllib.parse import urlsplit
 
 from app.scanners.agent_context import AgentExecutionContext
 from app.scanners.agent_result import AgentResult, DNSRecordCandidate
@@ -24,6 +25,7 @@ from app.scanners.scope import (
     normalize_hostname,
 )
 from app.scanners.tool_runner import resolve_tool_binary
+from app.services.telemetry_service import record_tool_output
 
 
 _TAKEOVER_CNAME_SUFFIXES: tuple[tuple[str, str], ...] = (
@@ -106,6 +108,9 @@ def _run_dnsx(hostname: str, timeout_seconds: int) -> list[DNSRecordData] | None
             text=True,
             timeout=float(max(5, min(int(timeout_seconds), 30))),
             check=False,
+        )
+        record_tool_output(
+            f"$ {' '.join(cmd)} (host={hostname})\nreturncode={proc.returncode}\n{(getattr(proc, 'stdout', None) or '')[:1000]}"
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -221,18 +226,24 @@ class DNSEnumerationAgent:
         return findings
 
     def execute(self, context: AgentExecutionContext) -> AgentResult:
-        if context.target_type != "domain":
+        if context.target_type not in {"domain", "url"}:
             return AgentResult(
                 agent_id=self.agent_id,
                 success=False,
-                error="A02 requires an authorized domain target.",
+                error="A02 requires an authorized domain or URL target.",
             )
 
         try:
-            root_domain = normalize_hostname(context.authorized_value)
-            target = normalize_hostname(context.target)
+            if context.target_type == "url":
+                parsed_auth = urlsplit(context.authorized_value)
+                parsed_tgt = urlsplit(context.target)
+                root_domain = normalize_hostname(parsed_auth.hostname or context.authorized_value)
+                target = normalize_hostname(parsed_tgt.hostname or context.target)
+            else:
+                root_domain = normalize_hostname(context.authorized_value)
+                target = normalize_hostname(context.target)
 
-            if target != root_domain:
+            if not host_matches_domain(target, root_domain):
                 return AgentResult(
                     agent_id=self.agent_id,
                     success=False,
@@ -242,30 +253,34 @@ class DNSEnumerationAgent:
             deadline = time.monotonic() + context.timeout_seconds
             results: list[DNSRecordCandidate] = []
             findings: list[ScanFinding] = []
+            hosts_to_query: list[tuple[str, str]] = []
+            seen_hosts: set[str] = set()
 
             for asset in context.discovered_assets:
-                if context.cancel_event.is_set():
-                    raise AgentExecutionCancelled(
-                        "DNS enumeration was cancelled."
-                    )
-
-                # Only persisted subdomain assets with database IDs
-                # can be processed.
-                if (
-                    asset.asset_type != "subdomain"
-                    or not asset.asset_id
-                    or asset.scope_status != "in_scope"
-                ):
+                if asset.scope_status not in (None, "in_scope"):
                     continue
-
+                if asset.asset_type not in {"subdomain", "domain"}:
+                    continue
                 try:
                     hostname = normalize_hostname(asset.value)
                 except (ScopeValidationError, ValueError):
                     continue
-
-                # Never query a hostname outside the authorized root.
                 if not host_matches_domain(hostname, root_domain):
                     continue
+                if hostname not in seen_hosts:
+                    seen_hosts.add(hostname)
+                    hosts_to_query.append((hostname, asset.asset_id or ""))
+
+            # Fallback to the target/root domain only if A01 produced no subdomain hosts.
+            if not hosts_to_query and target not in seen_hosts:
+                seen_hosts.add(target)
+                hosts_to_query.append((target, ""))
+
+            for hostname, asset_id in hosts_to_query:
+                if context.cancel_event.is_set():
+                    raise AgentExecutionCancelled(
+                        "DNS enumeration was cancelled."
+                    )
 
                 remaining = int(deadline - time.monotonic())
 
@@ -295,7 +310,7 @@ class DNSEnumerationAgent:
                 for record in records:
                     results.append(
                         DNSRecordCandidate(
-                            asset_id=asset.asset_id,
+                            asset_id=asset_id,
                             record_name=record.record_name,
                             record_type=record.record_type,
                             value=record.value,
@@ -311,6 +326,16 @@ class DNSEnumerationAgent:
                 success=True,
                 findings=tuple(findings),
                 dns_records=tuple(results),
+                metadata={
+                    "hosts_queried": [h for h, _ in hosts_to_query],
+                    "dns_records_count": len(results),
+                    "status": "completed" if (results or findings) else "no_results",
+                    "status_reason": (
+                        f"Collected {len(results)} DNS records across {len(hosts_to_query)} host(s)"
+                        if results
+                        else f"Queried {len(hosts_to_query)} host(s); 0 DNS records returned"
+                    ),
+                },
             )
 
         except AgentExecutionCancelled:

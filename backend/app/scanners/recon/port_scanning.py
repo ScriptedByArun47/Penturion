@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import socket
+import ssl
 import subprocess
 import time
 import xml.etree.ElementTree as ET
@@ -24,6 +25,7 @@ from app.scanners.scope import (
     normalize_hostname,
 )
 from app.scanners.tool_runner import resolve_tool_binary
+from app.services.telemetry_service import record_tool_output
 
 
 DEFAULT_WEB_PORTS: tuple[tuple[int, str], ...] = (
@@ -45,6 +47,48 @@ DEFAULT_WEB_PORTS: tuple[tuple[int, str], ...] = (
 class PortProber(Protocol):
     def is_open(self, ip_address: str, port: int, timeout: float) -> bool:
         ...
+
+
+def _probe_http_service(ip_address: str, hostname: str, port: int, timeout: float) -> tuple[str | None, str | None]:
+    """Probe an open TCP port to determine if it speaks HTTPS or HTTP and extract Server version."""
+    probe_timeout = min(timeout, 2.5)
+    # 1. Try HTTPS (TLS handshake + HEAD)
+    try:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        with socket.create_connection((ip_address, port), timeout=probe_timeout) as raw_sock:
+            raw_sock.settimeout(probe_timeout)
+            with ctx.wrap_socket(raw_sock, server_hostname=hostname) as ssock:
+                ssock.sendall(f"HEAD / HTTP/1.0\r\nHost: {hostname}\r\n\r\n".encode("ascii", errors="ignore"))
+                data = ssock.recv(512).decode("utf-8", errors="replace")
+                if data.startswith("HTTP/"):
+                    ver = None
+                    for line in data.splitlines():
+                        if line.lower().startswith("server:"):
+                            ver = line.split(":", 1)[1].strip()[:160] or None
+                            break
+                    return "https", ver
+    except OSError:
+        pass
+
+    # 2. Try plain HTTP
+    try:
+        with socket.create_connection((ip_address, port), timeout=probe_timeout) as sock:
+            sock.settimeout(probe_timeout)
+            sock.sendall(f"HEAD / HTTP/1.0\r\nHost: {hostname}\r\n\r\n".encode("ascii", errors="ignore"))
+            data = sock.recv(512).decode("utf-8", errors="replace")
+            if data.startswith("HTTP/"):
+                ver = None
+                for line in data.splitlines():
+                    if line.lower().startswith("server:"):
+                        ver = line.split(":", 1)[1].strip()[:160] or None
+                        break
+                return "http", ver
+    except OSError:
+        pass
+
+    return None, None
 
 
 class SocketPortProber:
@@ -115,7 +159,10 @@ def parse_naabu_jsonl(
                     "host": hostname,
                     "ip": target_ip,
                     "port": port,
+                    "state": "open",
+                    "protocol": "tcp",
                     "service": obj.get("protocol") or "tcp",
+                    "version": None,
                     "source": "naabu",
                 },
             )
@@ -157,30 +204,25 @@ def parse_nmap_xml(
                     "host": hostname,
                     "ip": target_ip,
                     "port": port,
+                    "state": "open",
+                    "protocol": "tcp",
                     "service": svc_name,
                     "product": product,
-                    "version": version,
+                    "version": f"{product}/{version}" if (product and version) else (product or version),
                     "source": "nmap",
                 },
             )
         )
-        if product:
-            banner = f"{product}/{version}" if version else product
-            candidates.append(
-                AssetCandidate(
-                    value=banner,
-                    asset_type="service",
-                    metadata={
-                        "url": f"{hostname}:{port}",
-                        "port": port,
-                        "source": "nmap",
-                    },
-                )
-            )
     return candidates
 
 
-def _run_naabu(target_ip: str, timeout_seconds: float) -> list[str] | None:
+def _run_naabu(
+    target_ip: str,
+    timeout_seconds: float,
+    port_range: str = "1-10000",
+    rate: int = 250,
+    concurrency: int = 25,
+) -> list[str] | None:
     naabu_bin = resolve_tool_binary("naabu")
     if not naabu_bin:
         return None
@@ -190,24 +232,36 @@ def _run_naabu(target_ip: str, timeout_seconds: float) -> list[str] | None:
         "-json",
         "-host",
         target_ip,
-        "-top-ports",
-        "100",
+        "-p",
+        port_range,
+        "-c",
+        str(max(1, concurrency)),
         "-rate",
-        "50",
+        str(max(10, rate)),
+        "-retries",
+        "1",
+        "-timeout",
+        "2000",
     ]
     try:
         proc = subprocess.run(
             cmd,
             capture_output=True,
             text=True,
-            timeout=max(10.0, min(timeout_seconds, 60.0)),
+            timeout=max(15.0, min(timeout_seconds, 90.0)),
             check=False,
+        )
+        record_tool_output(
+            f"$ {' '.join(cmd)}\nreturncode={proc.returncode}\n{(getattr(proc, 'stderr', None) or '')[:1000]}"
         )
     except (OSError, subprocess.SubprocessError):
         return None
     if proc.returncode != 0:
         return None
-    return proc.stdout.splitlines()
+    lines = proc.stdout.splitlines()
+    if lines:
+        record_tool_output("\n".join(lines[:100]))
+    return lines
 
 
 def _run_nmap(target_ip: str, timeout_seconds: float) -> str | None:
@@ -300,8 +354,30 @@ class PortScanningAgent:
         try:
             hosts = self._collect_hosts(context)
             deadline = time.monotonic() + context.timeout_seconds
-            per_probe_timeout = min(3.0, float(context.timeout_seconds))
+            per_probe_timeout = min(
+                float(context.metadata.get("port_timeout_seconds") or 2.5),
+                float(context.timeout_seconds),
+            )
+            port_range = str(context.metadata.get("port_range") or "1-10000")
+            port_rate = int(context.metadata.get("port_rate") or 250)
+            port_concurrency = int(context.metadata.get("port_concurrency") or 25)
             candidates: list[AssetCandidate] = []
+            ports_summary: list[dict[str, object]] = []
+
+            explicit_port: int | None = None
+            if context.target_type == "url":
+                explicit_port = urlsplit(context.target).port
+            else:
+                for asset in context.discovered_assets:
+                    if asset.asset_type in {"live_host", "url"}:
+                        p = urlsplit(asset.value).port
+                        if p:
+                            explicit_port = p
+                            break
+
+            effective_ports = list(self._ports)
+            if explicit_port and all(p != explicit_port for p, _ in effective_ports):
+                effective_ports.append((explicit_port, "http-custom"))
 
             for hostname in hosts:
                 if context.cancel_event.is_set():
@@ -323,65 +399,97 @@ class PortScanningAgent:
                     continue
 
                 ip_str = str(target_ip)
+                host_ports: list[AssetCandidate] = []
 
                 # Try Naabu / Nmap first when no custom prober is injected
                 if self._enable_external_tool and not self._custom_prober:
                     remaining = max(1.0, deadline - time.monotonic())
-                    naabu_lines = (self._naabu_runner or _run_naabu)(ip_str, remaining)
-                    if naabu_lines is not None:
-                        candidates.extend(parse_naabu_jsonl(naabu_lines, hostname, ip_str))
-                        continue
-
-                    nmap_xml = (self._nmap_runner or _run_nmap)(ip_str, remaining)
-                    if nmap_xml is not None:
-                        candidates.extend(parse_nmap_xml(nmap_xml, hostname, ip_str))
-                        continue
-
-                for port, service in self._ports:
-                    if context.cancel_event.is_set():
-                        raise AgentExecutionCancelled("Port scanning was cancelled.")
-                    if time.monotonic() >= deadline:
-                        return AgentResult(
-                            agent_id=self.agent_id,
-                            success=False,
-                            error="Port scanning exceeded its timeout.",
+                    if self._naabu_runner is not None:
+                        naabu_lines = self._naabu_runner(ip_str, remaining)
+                    else:
+                        naabu_lines = _run_naabu(
+                            ip_str,
+                            remaining,
+                            port_range=port_range,
+                            rate=port_rate,
+                            concurrency=port_concurrency,
                         )
+                    if naabu_lines is not None:
+                        host_ports.extend(parse_naabu_jsonl(naabu_lines, hostname, ip_str))
+                    else:
+                        nmap_xml = (self._nmap_runner or _run_nmap)(ip_str, remaining)
+                        if nmap_xml is not None:
+                            host_ports.extend(parse_nmap_xml(nmap_xml, hostname, ip_str))
 
-                    if not context.request_limiter.acquire(hostname, timeout=per_probe_timeout):
-                        continue
-                    try:
-                        if self._prober.is_open(ip_str, port, per_probe_timeout):
-                            candidates.append(
-                                AssetCandidate(
-                                    value=f"{hostname}:{port}",
-                                    asset_type="open_port",
-                                    metadata={
-                                        "host": hostname,
-                                        "ip": ip_str,
-                                        "port": port,
-                                        "service": service,
-                                    },
-                                )
+                if not host_ports:
+                    for port, service in effective_ports:
+                        if context.cancel_event.is_set():
+                            raise AgentExecutionCancelled("Port scanning was cancelled.")
+                        if time.monotonic() >= deadline:
+                            return AgentResult(
+                                agent_id=self.agent_id,
+                                success=False,
+                                error="Port scanning exceeded its timeout.",
                             )
-                            grabber = getattr(self._prober, "grab_banner", None)
-                            if callable(grabber):
-                                banner = grabber(ip_str, port, per_probe_timeout)
-                                if isinstance(banner, str) and banner.strip():
-                                    candidates.append(
-                                        AssetCandidate(
-                                            value=banner.strip(),
-                                            asset_type="service",
-                                            metadata={
-                                                "url": f"{hostname}:{port}",
-                                                "port": port,
-                                                "source": "python_banner",
-                                            },
-                                        )
-                                    )
-                    finally:
-                        context.request_limiter.release(hostname)
 
-            # Emit live_host candidates for non-standard HTTP/HTTPS ports so A05 crawls them.
+                        if not context.request_limiter.acquire(hostname, timeout=per_probe_timeout):
+                            continue
+                        try:
+                            # Confirm open with full connect (+1 retry)
+                            opened = self._prober.is_open(ip_str, port, per_probe_timeout)
+                            if not opened:
+                                opened = self._prober.is_open(ip_str, port, per_probe_timeout)
+                            if opened:
+                                banner = None
+                                grabber = getattr(self._prober, "grab_banner", None)
+                                if callable(grabber):
+                                    b = grabber(ip_str, port, per_probe_timeout)
+                                    if isinstance(b, str) and b.strip():
+                                        banner = b.strip()
+                                host_ports.append(
+                                    AssetCandidate(
+                                        value=f"{hostname}:{port}",
+                                        asset_type="open_port",
+                                        metadata={
+                                            "host": hostname,
+                                            "ip": ip_str,
+                                            "port": port,
+                                            "state": "open",
+                                            "protocol": "tcp",
+                                            "service": service,
+                                            "version": banner,
+                                        },
+                                    )
+                                )
+                        finally:
+                            context.request_limiter.release(hostname)
+
+                # Confirm HTTP/HTTPS on open ports (unless custom test prober is mocked)
+                for p_cand in host_ports:
+                    port_num = p_cand.metadata.get("port")
+                    svc_name = str(p_cand.metadata.get("service") or "tcp")
+                    ver_val = p_cand.metadata.get("version")
+                    if not self._custom_prober and isinstance(port_num, int) and port_num not in {21, 22, 25, 3306, 5432, 6379, 27017}:
+                        http_scheme, http_ver = _probe_http_service(ip_str, hostname, port_num, per_probe_timeout)
+                        if http_scheme:
+                            svc_name = http_scheme
+                            p_cand.metadata["service"] = http_scheme
+                        if http_ver and not ver_val:
+                            ver_val = http_ver
+                            p_cand.metadata["version"] = http_ver
+                    candidates.append(p_cand)
+                    ports_summary.append(
+                        {
+                            "host": hostname,
+                            "port": port_num,
+                            "state": "open",
+                            "protocol": "tcp",
+                            "service": svc_name,
+                            "version": ver_val,
+                        }
+                    )
+
+            # Emit live_host candidates for confirmed HTTP/HTTPS ports so A05 crawls them (including :4280).
             extra_live_hosts: list[AssetCandidate] = []
             seen_live: set[str] = set()
             for cand in candidates:
@@ -395,7 +503,7 @@ class PortScanningAgent:
                 if port in {80, 443}:
                     continue
                 if port in {8000, 8080, 8443} or "http" in svc:
-                    scheme = "https" if port == 8443 or "https" in svc else "http"
+                    scheme = "https" if (port == 8443 or "https" in svc) else "http"
                     url_val = f"{scheme}://{host}:{port}/"
                     if url_val not in seen_live:
                         seen_live.add(url_val)
@@ -412,6 +520,16 @@ class PortScanningAgent:
                 agent_id=self.agent_id,
                 success=True,
                 asset_candidates=tuple(candidates),
+                metadata={
+                    "port_range": port_range,
+                    "ports": ports_summary,
+                    "status": "completed" if candidates else "no_results",
+                    "status_reason": (
+                        f"Confirmed {len(ports_summary)} open TCP ports across {len(hosts)} host(s)"
+                        if ports_summary
+                        else f"Scanned {len(hosts)} host(s); 0 open TCP ports found"
+                    ),
+                },
             )
         except AgentExecutionCancelled:
             raise

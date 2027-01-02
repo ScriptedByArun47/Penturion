@@ -151,7 +151,7 @@ def test_a08_openapi_endpoints_feed_a17_parameter_analysis():
             return httpx.Response(200, json=openapi_doc)
         if req.url.path == "/api/items":
             val = req.url.params.get("filter", "")
-            if "penturion9x7" in val:
+            if "penturionxss94" in val:
                 return httpx.Response(
                     200,
                     headers={"content-type": "text/html"},

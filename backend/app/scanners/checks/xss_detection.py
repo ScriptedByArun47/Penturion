@@ -841,7 +841,7 @@ class XSSDetectionAgent:
                     a.value
                     for a in context.discovered_assets
                     if a.scope_status in (None, "in_scope")
-                    and a.asset_type in {"endpoint", "url", "live_host"}
+                    and a.asset_type in {"endpoint", "url", "live_host", "directory"}
                     and str(a.metadata.get("method") or "GET").upper() == "GET"
                 ]
                 dom_candidates = list(dict.fromkeys([*page_urls, *endpoint_pages, *get_targets]))[: self._max_endpoints]

@@ -380,6 +380,7 @@ class CVEDetectionAgent:
                 or settings.cve_feed_path
             )
             catalog_rules = load_cve_catalog(feed_path)
+            checked_products: list[str] = []
 
             for asset in context.discovered_assets:
                 if context.cancel_event.is_set():
@@ -389,6 +390,7 @@ class CVEDetectionAgent:
                     continue
                 if asset.asset_type not in {"technology", "service"}:
                     continue
+                checked_products.append(asset.value)
 
                 # 2a. Version-range matching against local JSON CVE catalog
                 for pv_match in _PRODUCT_VERSION_RE.finditer(asset.value):
@@ -465,6 +467,15 @@ class CVEDetectionAgent:
                 agent_id=self.agent_id,
                 success=True,
                 findings=tuple(findings),
+                metadata={
+                    "checked_products": checked_products,
+                    "status": "completed" if (findings or checked_products) else "no_results",
+                    "status_reason": (
+                        f"Checked {len(checked_products)} product/version strings; matched {len(findings)} CVE(s)"
+                        if checked_products
+                        else "No fingerprinted products received from upstream agents"
+                    ),
+                },
             )
         except AgentExecutionCancelled:
             raise

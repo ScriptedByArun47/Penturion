@@ -43,7 +43,7 @@ class AgentExecution(Base):
             name="ck_agent_execution_assets_nonnegative",
         ),
         CheckConstraint(
-            "status IN ('pending', 'running', 'completed', 'failed', 'skipped')",
+            "status IN ('pending', 'running', 'completed', 'no_results', 'failed', 'skipped')",
             name="ck_agent_execution_status",
         ),
     )

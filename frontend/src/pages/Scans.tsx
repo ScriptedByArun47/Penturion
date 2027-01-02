@@ -137,9 +137,14 @@ export default function Scans() {
 
   const [selectedRequestId, setSelectedRequestId] = useState("");
   const [scanType, setScanType] = useState<"web" | "full">("full");
+  const [crawlDepth, setCrawlDepth] = useState<number>(2);
+  const [maxCrawlUrls, setMaxCrawlUrls] = useState<number>(100);
   const [showAuthHeaders, setShowAuthHeaders] = useState(false);
   const [primaryAuthHeader, setPrimaryAuthHeader] = useState("");
   const [secondaryAuthHeader, setSecondaryAuthHeader] = useState("");
+  const [loginUrl, setLoginUrl] = useState("");
+  const [loginUsername, setLoginUsername] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
 
   const [selectedScanId, setSelectedScanId] = useState<string | null>(null);
   const [selectedScan, setSelectedScan] = useState<Scan | null>(null);
@@ -529,18 +534,35 @@ export default function Scans() {
     try {
       const authHeaders = parseHeaderLine(primaryAuthHeader);
       const secondaryHeaders = parseHeaderLine(secondaryAuthHeader);
+      const hasLoginConfig =
+        loginUrl.trim().length > 0 && loginUsername.length > 0 && loginPassword.length > 0;
       const created = await createScan({
         target_id: authReq.target_id,
         authorization_request_id: authReq.id,
         scan_type: scanType,
+        ...(scanType === "full"
+          ? { crawl_depth: crawlDepth, max_crawl_urls: maxCrawlUrls }
+          : {}),
         ...(authHeaders ? { auth_headers: authHeaders } : {}),
         ...(secondaryHeaders ? { secondary_auth_headers: secondaryHeaders } : {}),
+        ...(hasLoginConfig
+          ? {
+              login_config: {
+                login_url: loginUrl.trim(),
+                username: loginUsername,
+                password: loginPassword,
+              },
+            }
+          : {}),
       });
       setScans((prev) => [created, ...prev]);
       setSelectedScanId(created.id);
       setShowNewScan(false);
       setPrimaryAuthHeader("");
       setSecondaryAuthHeader("");
+      setLoginUrl("");
+      setLoginUsername("");
+      setLoginPassword("");
       setShowAuthHeaders(false);
       setNotice(`Scan queued (${created.id.slice(0, 8)}).`);
     } catch (err) {
@@ -693,6 +715,35 @@ export default function Scans() {
                   <option value="full">Full (19 Agents)</option>
                   <option value="web">Web (Quick Headers)</option>
                 </select>
+                {scanType === "full" && (
+                  <>
+                    <select
+                      aria-label="Crawl depth"
+                      title="Controlled crawl depth (A05)"
+                      value={crawlDepth}
+                      onChange={(e) => setCrawlDepth(Number(e.target.value))}
+                      disabled={creating}
+                    >
+                      <option value={1}>Depth 1</option>
+                      <option value={2}>Depth 2</option>
+                      <option value={3}>Depth 3</option>
+                      <option value={4}>Depth 4</option>
+                      <option value={5}>Depth 5</option>
+                    </select>
+                    <select
+                      aria-label="Max crawl URLs"
+                      title="Max crawled URLs (A05)"
+                      value={maxCrawlUrls}
+                      onChange={(e) => setMaxCrawlUrls(Number(e.target.value))}
+                      disabled={creating}
+                    >
+                      <option value={50}>50 URLs</option>
+                      <option value={100}>100 URLs</option>
+                      <option value={200}>200 URLs</option>
+                      <option value={500}>500 URLs</option>
+                    </select>
+                  </>
+                )}
                 <button
                   type="button"
                   className="btn-ghost btn-sm"
@@ -731,6 +782,36 @@ export default function Scans() {
                         placeholder="Authorization: Bearer <userB-token>"
                         value={secondaryAuthHeader}
                         onChange={(e) => setSecondaryAuthHeader(e.target.value)}
+                        disabled={creating}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>Login URL (optional form login)</span>
+                      <input
+                        type="url"
+                        placeholder="https://app.example.com/login"
+                        value={loginUrl}
+                        onChange={(e) => setLoginUrl(e.target.value)}
+                        disabled={creating}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>Login username</span>
+                      <input
+                        type="text"
+                        placeholder="scanner-user"
+                        value={loginUsername}
+                        onChange={(e) => setLoginUsername(e.target.value)}
+                        disabled={creating}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>Login password</span>
+                      <input
+                        type="password"
+                        placeholder="••••••••"
+                        value={loginPassword}
+                        onChange={(e) => setLoginPassword(e.target.value)}
                         disabled={creating}
                       />
                     </label>

@@ -78,6 +78,8 @@ class _HTMLInputParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.links: list[str] = []
+        self.script_srcs: list[str] = []
+        self.base_href: str | None = None
         self.forms: list[ExtractedForm] = []
 
         self._in_form = False
@@ -140,11 +142,57 @@ class _HTMLInputParser(HTMLParser):
         t = tag.lower()
         attr_map = {k.lower(): (v if v is not None else "") for k, v in attrs if k}
 
-        if t == "a":
+        if t == "base":
+            href = attr_map.get("href", "").strip()
+            if href and not self.base_href:
+                self.base_href = href
+            return
+
+        if t == "meta":
+            equiv = attr_map.get("http-equiv", "").strip().lower()
+            content = attr_map.get("content", "")
+            if equiv == "refresh" and "url=" in content.lower():
+                m = re.search(r"url\s*=\s*['\"]?([^'\"\s;]+)", content, re.IGNORECASE)
+                if m:
+                    self.links.append(m.group(1).strip())
+            return
+
+        if t in {"a", "area"}:
             href = attr_map.get("href", "").strip()
             if href:
                 self.links.append(href)
+            hx_get = attr_map.get("hx-get", "").strip()
+            if hx_get:
+                self.links.append(hx_get)
             return
+
+        if t == "link":
+            href = attr_map.get("href", "").strip()
+            rel = attr_map.get("rel", "").lower()
+            as_attr = attr_map.get("as", "").lower()
+            if href:
+                if "modulepreload" in rel or as_attr == "script":
+                    self.script_srcs.append(href)
+                elif "stylesheet" not in rel and "icon" not in rel:
+                    self.links.append(href)
+            return
+
+        if t == "script":
+            src = attr_map.get("src", "").strip()
+            if src:
+                self.script_srcs.append(src)
+                self.links.append(src)
+            return
+
+        if t == "iframe":
+            src = attr_map.get("src", "").strip()
+            if src:
+                self.links.append(src)
+            return
+
+        hx_get = attr_map.get("hx-get", "").strip()
+        if hx_get:
+            self.links.append(hx_get)
 
         if t == "form":
             if self._in_form:
@@ -220,15 +268,21 @@ class _HTMLInputParser(HTMLParser):
             self._flush_form()
 
 
-def extract_html_inputs(html: str) -> tuple[list[str], list[ExtractedForm]]:
-    """Parse links and forms (including malformed HTML) from an HTML response."""
+def extract_html_crawl_details(html: str) -> tuple[str | None, list[str], list[str], list[ExtractedForm]]:
+    """Parse (<base href>, links, script_srcs, forms) from an HTML response."""
     parser = _HTMLInputParser()
     try:
         parser.feed(html or "")
         parser.close()
     except Exception:
         pass
-    return parser.links, parser.forms
+    return parser.base_href, parser.links, parser.script_srcs, parser.forms
+
+
+def extract_html_inputs(html: str) -> tuple[list[str], list[ExtractedForm]]:
+    """Parse links and forms (including malformed HTML) from an HTML response."""
+    _, links, _, forms = extract_html_crawl_details(html)
+    return links, forms
 
 
 def extract_js_api_calls(js_text: str) -> list[tuple[str, str, list[str]]]:

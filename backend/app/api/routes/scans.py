@@ -331,8 +331,11 @@ def create_new_scan(
             owner_id=current_user.id,
             authorization_request_id=scan_data.authorization_request_id,
             scan_type=scan_data.scan_type,
+            crawl_depth=scan_data.crawl_depth,
+            max_crawl_urls=scan_data.max_crawl_urls,
             auth_headers=scan_data.auth_headers,
             secondary_auth_headers=scan_data.secondary_auth_headers,
+            login_config=scan_data.login_config.model_dump() if scan_data.login_config else None,
         )
         return scan
 

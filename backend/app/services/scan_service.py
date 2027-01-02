@@ -320,14 +320,23 @@ def _save_scan_auth(
     scan_id: str,
     auth_headers: dict[str, str] | None,
     secondary_auth_headers: dict[str, str] | None,
+    login_config: dict[str, str] | None = None,
+    crawl_depth: int | None = None,
+    max_crawl_urls: int | None = None,
 ) -> None:
-    payload: dict[str, dict[str, str]] = {}
+    payload: dict[str, object] = {}
     if auth_headers:
         payload["auth_headers"] = {str(k): str(v) for k, v in auth_headers.items() if str(k).strip()}
     if secondary_auth_headers:
         payload["secondary_auth_headers"] = {
             str(k): str(v) for k, v in secondary_auth_headers.items() if str(k).strip()
         }
+    if login_config and login_config.get("login_url"):
+        payload["login_config"] = dict(login_config)
+    if crawl_depth is not None:
+        payload["crawl_depth"] = max(1, min(5, int(crawl_depth)))
+    if max_crawl_urls is not None:
+        payload["max_crawl_urls"] = max(10, min(500, int(max_crawl_urls)))
     if not payload:
         return
     path = _scan_auth_path(scan_id)
@@ -335,7 +344,75 @@ def _save_scan_auth(
     path.write_text(json.dumps(payload), encoding="utf-8")
 
 
-def _load_scan_auth(scan_id: str) -> dict[str, dict[str, str]]:
+def _perform_form_login(
+    login_config: dict[str, str],
+    *,
+    authorized_value: str,
+    target_type: str,
+    timeout_seconds: float,
+    client_factory: Callable[[float], object] | None = None,
+) -> str | None:
+    """Perform scope-validated form login (preserving hidden CSRF fields) and return Cookie header."""
+    from urllib.parse import urljoin
+
+    from app.scanners.recon.parameter_discovery import extract_html_inputs
+    from app.scanners.transport.pinned_http import create_pinned_client
+
+    login_url = str(login_config.get("login_url") or "").strip()
+    username = str(login_config.get("username") or "")
+    password = str(login_config.get("password") or "")
+    user_field = str(login_config.get("username_field") or "username")
+    pass_field = str(login_config.get("password_field") or "password")
+    if not login_url or not username or not password:
+        return None
+
+    try:
+        validate_target_in_scope(login_url, authorized_value, target_type)
+    except ScopeValidationError:
+        logger.warning("Form login URL rejected as out-of-scope: %s", login_url)
+        return None
+
+    factory = client_factory or (lambda t: create_pinned_client(timeout=t))
+    client = factory(min(15.0, float(timeout_seconds)))
+    try:
+        get_resp = client.get(login_url, follow_redirects=True)
+        form_data: dict[str, str] = {}
+        post_url = login_url
+
+        if get_resp.status_code < 400 and get_resp.text:
+            _, forms = extract_html_inputs(get_resp.text)
+            for form in forms:
+                if form.method == "POST" or any(f.input_type == "password" for f in form.fields):
+                    if form.action:
+                        candidate_action = urljoin(login_url, form.action)
+                        try:
+                            validate_target_in_scope(candidate_action, authorized_value, target_type)
+                            post_url = candidate_action
+                        except ScopeValidationError:
+                            pass
+                    for field in form.fields:
+                        if field.input_type in {"hidden", "submit"}:
+                            form_data[field.name] = field.default_value
+                        elif field.input_type == "password":
+                            pass_field = field.name
+                        elif any(h in field.name.lower() for h in ("user", "email", "login")) and user_field == "username":
+                            user_field = field.name
+                    break
+
+        form_data[user_field] = username
+        form_data[pass_field] = password
+        client.post(post_url, data=form_data, follow_redirects=True)
+
+        cookie_pairs = [f"{k}={v}" for k, v in client.cookies.items()]
+        return "; ".join(cookie_pairs) if cookie_pairs else None
+    except Exception as exc:
+        logger.warning("Form login failed for %s: %s", login_url, exc)
+        return None
+    finally:
+        client.close()
+
+
+def _load_scan_auth(scan_id: str) -> dict[str, object]:
     path = _scan_auth_path(scan_id)
     if not path.is_file():
         return {}
@@ -356,9 +433,12 @@ def create_scan(
     target_id: str,
     owner_id: str,
     authorization_request_id: str,
-    scan_type: str = "web",
+    scan_type: str = "full",
     auth_headers: dict[str, str] | None = None,
     secondary_auth_headers: dict[str, str] | None = None,
+    login_config: dict[str, str] | None = None,
+    crawl_depth: int = 2,
+    max_crawl_urls: int = 100,
 ) -> Scan:
     """Create a queued scan only for an authorized target."""
 
@@ -391,8 +471,15 @@ def create_scan(
         db.rollback()
         raise
 
-    if auth_headers or secondary_auth_headers:
-        _save_scan_auth(scan.id, auth_headers, secondary_auth_headers)
+    if auth_headers or secondary_auth_headers or login_config or crawl_depth != 2 or max_crawl_urls != 100:
+        _save_scan_auth(
+            scan.id,
+            auth_headers,
+            secondary_auth_headers,
+            login_config,
+            crawl_depth=crawl_depth,
+            max_crawl_urls=max_crawl_urls,
+        )
 
     return scan
 
@@ -751,12 +838,30 @@ def process_next_scan(
         )
         request_limiter = TokenBucketRequestLimiter(requests_per_second=rps_limit)
         scan_auth = _load_scan_auth(scan_id)
-        effective_auth = scan_auth.get("auth_headers") or target.auth_headers
+        effective_auth: dict[str, str] = dict(
+            scan_auth.get("auth_headers") or target.auth_headers or {}  # type: ignore[arg-type]
+        )
         effective_sec_auth = scan_auth.get("secondary_auth_headers")
+        login_cfg = scan_auth.get("login_config")
+        if isinstance(login_cfg, dict) and login_cfg.get("login_url"):
+            auth_scope_val = target.value
+            cookie_header = _perform_form_login(
+                login_cfg,  # type: ignore[arg-type]
+                authorized_value=auth_scope_val,
+                target_type=target.target_type,
+                timeout_seconds=float(http_timeout_sec),
+            )
+            if cookie_header:
+                existing_cookie = effective_auth.get("Cookie", "").strip()
+                effective_auth["Cookie"] = (
+                    f"{existing_cookie}; {cookie_header}" if existing_cookie else cookie_header
+                )
         scan_limits_meta = {
             "requests_per_second": rps_limit,
             "http_timeout_seconds": http_timeout_sec,
             "retries": retry_limit,
+            **({"crawl_depth": scan_auth["crawl_depth"]} if "crawl_depth" in scan_auth else {}),
+            **({"max_crawl_urls": scan_auth["max_crawl_urls"]} if "max_crawl_urls" in scan_auth else {}),
             **({"auth_headers": effective_auth} if effective_auth else {}),
             **({"secondary_auth_headers": effective_sec_auth} if effective_sec_auth else {}),
         }
@@ -860,17 +965,48 @@ def process_next_scan(
                 persisted_agent_ids: set[str] = set()
                 orch_started = datetime.now(timezone.utc)
 
+                def _on_batch_start(batch_ids, available_assets):
+                    from app.services.telemetry_service import persist_handoffs_for_batch
+
+                    persist_handoffs_for_batch(
+                        db,
+                        scan_id=scan_id,
+                        batch_agent_ids=batch_ids,
+                        available_assets=available_assets,
+                        registry=AGENT_REGISTRY,
+                    )
+                    db.commit()
+
+                def _derive_exec_status(agent_res) -> tuple[str, str]:
+                    if not agent_res.success:
+                        return "failed", agent_res.error or "Agent execution failed"
+                    explicit = str(agent_res.metadata.get("status") or "").strip().lower()
+                    reason = str(agent_res.metadata.get("status_reason") or "").strip()
+                    if explicit in {"completed", "no_results", "skipped", "failed"}:
+                        return explicit, reason or explicit
+                    has_output = bool(
+                        agent_res.findings
+                        or agent_res.asset_candidates
+                        or agent_res.dns_records
+                    )
+                    if has_output:
+                        return "completed", reason or "Completed with results"
+                    return "no_results", reason or "Completed with 0 new assets or findings"
+
                 def _persist_batch(batch_results, batch_started, batch_completed):
+                    from app.services.telemetry_service import persist_agent_telemetry
+
                     for agent_id, agent_res in batch_results.items():
                         persisted_agent_ids.add(agent_id)
                         agent_def = AGENT_REGISTRY.get(agent_id)
+                        exec_status, exec_reason = _derive_exec_status(agent_res)
                         db.add(
                             AgentExecution(
                                 scan_id=scan_id,
                                 agent_id=agent_id,
                                 agent_name=agent_def.name if agent_def else agent_id,
                                 attempt_number=1,
-                                status="completed" if agent_res.success else "failed",
+                                status=exec_status,
                                 started_at=batch_started,
                                 completed_at=batch_completed,
                                 duration_ms=max(
@@ -879,13 +1015,21 @@ def process_next_scan(
                                 ),
                                 findings_count=len(agent_res.findings),
                                 assets_discovered=len(agent_res.asset_candidates),
-                                error_message=agent_res.error,
+                                error_message=agent_res.error or (exec_reason if exec_status in {"no_results", "skipped"} else None),
                             )
+                        )
+                        persist_agent_telemetry(
+                            db,
+                            scan_id=scan_id,
+                            agent_id=agent_id,
+                            agent_res=agent_res,
+                            attempt_number=1,
                         )
                     db.commit()
 
                 orch_result = AgentOrchestrator().run(
                     orch_context,
+                    on_batch_start=_on_batch_start,
                     on_batch_complete=_persist_batch,
                 )
                 orch_completed = datetime.now(timezone.utc)
@@ -1020,13 +1164,15 @@ def process_next_scan(
                             worker_id,
                         )
 
-                        persist_dns_records(
-                            db=db,
-                            scan_id=scan_id,
-                            worker_id=worker_id,
-                            dns_records=dns_result.dns_records,
-                        )
-                        db.commit()
+                        persisted_dns = tuple(r for r in dns_result.dns_records if r.asset_id)
+                        if persisted_dns:
+                            persist_dns_records(
+                                db=db,
+                                scan_id=scan_id,
+                                worker_id=worker_id,
+                                dns_records=persisted_dns,
+                            )
+                            db.commit()
 
                         if root_domain_approved:
                             # Root is explicitly approved for active testing.

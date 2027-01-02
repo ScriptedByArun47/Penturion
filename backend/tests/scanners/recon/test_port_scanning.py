@@ -90,7 +90,7 @@ def test_a04_parses_nmap_xml_and_emits_service_banner(monkeypatch):
     assert result.success is True
     by_type = {c.asset_type: c for c in result.asset_candidates}
     assert by_type["open_port"].value == "app.example.com:80"
-    assert by_type["service"].value == "nginx/1.18.0"
+    assert by_type["open_port"].metadata["version"] == "nginx/1.18.0"
 
 
 def test_a04_falls_back_to_python_prober(monkeypatch):
@@ -139,5 +139,4 @@ def test_a04_python_banner_grabber_emits_service_asset(monkeypatch):
     assert result.success is True
     by_type = {c.asset_type: c for c in result.asset_candidates}
     assert by_type["open_port"].value == "app.example.com:22"
-    assert by_type["service"].value == "SSH-2.0-OpenSSH_8.9p1"
-    assert by_type["service"].metadata["source"] == "python_banner"
+    assert by_type["open_port"].metadata["version"] == "SSH-2.0-OpenSSH_8.9p1"

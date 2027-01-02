@@ -6,14 +6,27 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 
+class ScanLoginConfig(BaseModel):
+    """Optional form-based login credentials for authenticated scans."""
+
+    login_url: str = Field(min_length=1, max_length=2000)
+    username: str = Field(min_length=1, max_length=200)
+    password: str = Field(min_length=1, max_length=200)
+    username_field: str = Field(default="username", min_length=1, max_length=100)
+    password_field: str = Field(default="password", min_length=1, max_length=100)
+
+
 class ScanCreate(BaseModel):
     """Request to create a scan for an authorized target."""
 
     target_id: str = Field(min_length=1, max_length=36)
     authorization_request_id: str = Field(min_length=36, max_length=36)
-    scan_type: Literal["web", "full"] = "web"
+    scan_type: Literal["web", "full"] = "full"
+    crawl_depth: int = Field(default=2, ge=1, le=5)
+    max_crawl_urls: int = Field(default=100, ge=10, le=500)
     auth_headers: dict[str, str] | None = None
     secondary_auth_headers: dict[str, str] | None = None
+    login_config: ScanLoginConfig | None = None
 
 
 class ScanResponse(BaseModel):

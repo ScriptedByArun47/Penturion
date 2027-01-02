@@ -57,9 +57,8 @@ def _mask_cookie_header(raw_header: str) -> str:
     if not parts:
         return ""
     if "=" in parts[0]:
-        name, val = parts[0].split("=", 1)
-        masked_val = f"{val[:4]}..." if len(val) > 4 else "***"
-        parts[0] = f"{name}={masked_val}"
+        name, _val = parts[0].split("=", 1)
+        parts[0] = f"{name}=[REDACTED]"
     return "; ".join(parts)
 
 

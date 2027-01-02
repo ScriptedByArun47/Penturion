@@ -4,11 +4,24 @@ from __future__ import annotations
 
 import time
 from typing import Callable
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import httpx
 
 _SENSITIVE_HEADERS = {"authorization", "cookie", "x-api-key", "x-auth-token"}
+
+
+def normalize_url_with_port(raw_url: str) -> str:
+    """Normalize HTTP(S) URLs to always include scheme, host, and explicit port."""
+    parsed = urlsplit(raw_url.strip())
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        return raw_url.strip()
+    scheme = parsed.scheme.lower()
+    host = parsed.hostname.lower()
+    port = parsed.port or (443 if scheme == "https" else 80)
+    netloc = f"{host}:{port}"
+    path = parsed.path or "/"
+    return urlunsplit((scheme, netloc, path, parsed.query, ""))
 
 
 def format_http_exchange(

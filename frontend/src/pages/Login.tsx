@@ -9,22 +9,23 @@ export default function Login() {
   const location = useLocation();
   const from = (location.state as { from?: string } | null)?.from ?? "/";
 
-  const [roleTab, setRoleTab] = useState<"tester" | "reviewer">("tester");
+  const [roleTab, setRoleTab] = useState<"tester" | "reviewer" | "admin">("tester");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  if (user) return <Navigate to="/" replace />;
+  if (user) return <Navigate to={user.role === "admin" ? "/admin" : "/"} replace />;
 
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
     setSubmitting(true);
     try {
-      await login(email.trim(), password);
-      navigate(from, { replace: true });
+      const signedIn = await login(email.trim(), password);
+      const target = signedIn.role === "admin" ? "/admin" : from;
+      navigate(target, { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Login failed.");
     } finally {
@@ -91,6 +92,15 @@ export default function Login() {
             >
               Reviewer
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={roleTab === "admin"}
+              className={`auth-role-tab${roleTab === "admin" ? " active" : ""}`}
+              onClick={() => setRoleTab("admin")}
+            >
+              Admin
+            </button>
           </div>
 
           <label className="field">
@@ -132,14 +142,22 @@ export default function Login() {
           <button type="submit" className="btn-primary btn-block" disabled={submitting}>
             {submitting
               ? "Signing in..."
-              : roleTab === "reviewer"
-                ? "Sign in as reviewer"
-                : "Sign in as tester"}
+              : roleTab === "admin"
+                ? "Sign in as admin"
+                : roleTab === "reviewer"
+                  ? "Sign in as reviewer"
+                  : "Sign in as tester"}
           </button>
 
           <p className="muted" style={{ fontSize: "0.78rem", margin: 0 }}>
-            Test only systems you have written permission to assess.{" "}
-            <Link to="/register">Create account</Link>
+            {roleTab === "admin"
+              ? "No public admin signup. Admin accounts are provisioned via server CLI."
+              : (
+                <>
+                  Test only systems you have written permission to assess.{" "}
+                  <Link to="/register">Create account</Link>
+                </>
+              )}
           </p>
         </form>
       </div>

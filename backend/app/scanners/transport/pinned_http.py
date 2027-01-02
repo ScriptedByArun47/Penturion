@@ -197,13 +197,48 @@ def create_pinned_client(
     timeout: float = 5.0,
 ) -> httpx.Client:
     """Create a client that does not follow redirects or trust proxy env vars."""
+    import time
+    from app.services.telemetry_service import get_current_agent, record_http_exchange
 
     if timeout <= 0:
         raise ValueError("timeout must be greater than zero")
+
+    def _on_request(request: httpx.Request) -> None:
+        request.extensions["penturion_started_at"] = time.monotonic()
+
+    def _on_response(response: httpx.Response) -> None:
+        if get_current_agent() is None:
+            return
+        req = response.request
+        started = req.extensions.get("penturion_started_at")
+        duration_ms = int((time.monotonic() - started) * 1000) if isinstance(started, float) else None
+        try:
+            response.read()
+        except Exception:
+            pass
+        try:
+            req_body = req.content
+        except Exception:
+            req_body = b""
+        try:
+            resp_body = response.content
+        except Exception:
+            resp_body = b""
+        record_http_exchange(
+            method=req.method,
+            url=str(req.url),
+            request_headers=dict(req.headers),
+            request_body=req_body,
+            response_status=response.status_code,
+            response_headers=dict(response.headers),
+            response_body=resp_body,
+            duration_ms=duration_ms,
+        )
 
     return httpx.Client(
         transport=PinnedHTTPTransport(),
         timeout=timeout,
         follow_redirects=False,
         trust_env=False,
+        event_hooks={"request": [_on_request], "response": [_on_response]},
     )

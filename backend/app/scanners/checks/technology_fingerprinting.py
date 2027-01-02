@@ -63,6 +63,22 @@ COOKIE_SIGNATURES: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+_IGNORED_TECH_LABELS = frozenset(
+    {"title", "ip", "country", "httpserver", "cookies", "script", "x-powered-by"}
+)
+
+
+def _split_tech_name_version(raw: str) -> tuple[str, str | None]:
+    cleaned = raw.strip()
+    if "/" in cleaned and " / " not in cleaned:
+        name, ver = cleaned.split("/", 1)
+        name = name.strip()
+        ver_tok = ver.strip().split(" ", 1)[0]
+        if ver_tok and ver_tok[0].isdigit():
+            return name, ver_tok
+    return cleaned, None
+
+
 def parse_whatweb_json(raw_text: str) -> list[tuple[str, str]]:
     """Parse WhatWeb --log-json=- output into (tech_name, url) tuples."""
     found: list[tuple[str, str]] = []
@@ -81,7 +97,7 @@ def parse_whatweb_json(raw_text: str) -> list[tuple[str, str]]:
         if not isinstance(plugins, dict):
             continue
         for plugin_name, details in plugins.items():
-            if plugin_name in {"Title", "IP", "Country", "HTTPServer", "Cookies"}:
+            if plugin_name.lower() in _IGNORED_TECH_LABELS:
                 continue
             version = None
             if isinstance(details, dict):
@@ -138,23 +154,30 @@ class TechnologyFingerprintingAgent:
                 cancel_message="Technology fingerprinting was cancelled.",
             )
 
-            seen: set[tuple[str, str]] = set()
-            candidates: list[AssetCandidate] = []
+            seen: dict[tuple[str, str], AssetCandidate] = {}
 
             def add_tech(name: str, url: str, source: str) -> None:
                 cleaned = name.strip()
-                if not cleaned:
+                if not cleaned or cleaned.lower() in _IGNORED_TECH_LABELS:
                     return
-                key = (cleaned.lower(), url)
-                if key in seen:
+                tech_name, tech_ver = _split_tech_name_version(cleaned)
+                if not tech_name or tech_name.lower() in _IGNORED_TECH_LABELS:
                     return
-                seen.add(key)
-                candidates.append(
-                    AssetCandidate(
-                        value=cleaned,
-                        asset_type="technology",
-                        metadata={"url": url, "source": source},
-                    )
+                key = (tech_name.lower(), url)
+                existing = seen.get(key)
+                if existing is not None:
+                    # Merge unversioned entry (e.g. "PHP") with versioned entry ("PHP/8.6.0")
+                    if existing.metadata.get("version") or not tech_ver:
+                        return
+                seen[key] = AssetCandidate(
+                    value=f"{tech_name}/{tech_ver}" if tech_ver else tech_name,
+                    asset_type="technology",
+                    metadata={
+                        "url": url,
+                        "source": source,
+                        "name": tech_name,
+                        "version": tech_ver,
+                    },
                 )
 
             if self._enable_external_tool and not self._custom_client:
@@ -196,10 +219,24 @@ class TechnologyFingerprintingAgent:
                         else:
                             add_tech(tech_name, url, "body:signature")
 
+            candidates = list(seen.values())
+            tech_list = [
+                {"name": c.metadata.get("name"), "version": c.metadata.get("version"), "url": c.metadata.get("url")}
+                for c in candidates
+            ]
             return AgentResult(
                 agent_id=self.agent_id,
                 success=True,
                 asset_candidates=tuple(candidates),
+                metadata={
+                    "technologies": tech_list,
+                    "status": "completed" if candidates else "no_results",
+                    "status_reason": (
+                        f"Identified {len(candidates)} technologies"
+                        if candidates
+                        else "No technology signatures matched HTTP responses"
+                    ),
+                },
             )
         except AgentExecutionCancelled:
             raise

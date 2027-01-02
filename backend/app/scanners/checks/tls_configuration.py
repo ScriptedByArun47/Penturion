@@ -198,6 +198,7 @@ class TLSConfigurationAgent:
                     https_hosts.append((parsed.hostname.lower(), port, url))
 
             findings: list[ScanFinding] = []
+            inspected_infos: dict[tuple[str, int], TLSProbeInfo] = {}
             per_host_timeout = min(10.0, float(context.timeout_seconds))
             now = datetime.now(timezone.utc)
 
@@ -223,6 +224,7 @@ class TLSConfigurationAgent:
                             continue
 
                     info = self._inspector.inspect(hostname, port, per_host_timeout)
+                    inspected_infos[(hostname, port)] = info
                 except (OSError, ssl.SSLError, DNSResolutionError, ScopeValidationError):
                     continue
                 finally:
@@ -320,6 +322,20 @@ class TLSConfigurationAgent:
                 agent_id=self.agent_id,
                 success=True,
                 findings=tuple(findings),
+                metadata={
+                    "tls_certificates": [
+                        {
+                            "hostname": hostname,
+                            "port": port,
+                            "protocol_version": info.protocol_version,
+                            "cipher": info.cipher_name,
+                            "not_after": info.not_after.isoformat() if info.not_after else None,
+                        }
+                        for (hostname, port), info in inspected_infos.items()
+                    ]
+                    if "inspected_infos" in locals()
+                    else [],
+                },
             )
         except AgentExecutionCancelled:
             raise

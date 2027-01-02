@@ -127,6 +127,7 @@ class AgentOrchestrator:
         context: AgentExecutionContext,
         agent_ids: tuple[str, ...] | None = None,
         on_batch_complete: Callable[[dict[str, AgentResult], datetime, datetime], None] | None = None,
+        on_batch_start: Callable[[tuple[str, ...], tuple[DiscoveredAsset, ...]], None] | None = None,
     ) -> OrchestrationResult:
         """Run the specified (or all enabled) agents and aggregate outputs."""
         target_ids = (
@@ -143,6 +144,8 @@ class AgentOrchestrator:
 
         for batch in batches:
             batch_context = replace(context, discovered_assets=tuple(assets))
+            if on_batch_start is not None:
+                on_batch_start(batch, batch_context.discovered_assets)
             batch_started = datetime.now(timezone.utc)
             batch_results = self.executor.execute_batch(batch, batch_context)
             batch_completed = datetime.now(timezone.utc)

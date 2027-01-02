@@ -65,12 +65,17 @@ class HTTPMethodAnalysisAgent:
             )
 
             findings: list[ScanFinding] = []
+            allowed_by_url: dict[str, list[str]] = {}
             for url, response in responses:
+                allow_header = response.headers.get("allow", "")
+                if allow_header:
+                    allowed_by_url[url] = sorted(
+                        {m.strip().upper() for m in allow_header.split(",") if m.strip()}
+                    )
                 # Ignore 403/404/405 responses where Allow headers are often generic stubs.
                 if response.status_code not in (200, 204):
                     continue
 
-                allow_header = response.headers.get("allow", "")
                 if not allow_header:
                     continue
 
@@ -131,6 +136,15 @@ class HTTPMethodAnalysisAgent:
                 agent_id=self.agent_id,
                 success=True,
                 findings=tuple(findings),
+                metadata={
+                    "allowed_methods": allowed_by_url,
+                    "status": "completed" if (findings or allowed_by_url) else "no_results",
+                    "status_reason": (
+                        f"Checked OPTIONS on {len(responses)} URL(s); allowed methods recorded for {len(allowed_by_url)}"
+                        if responses
+                        else "No URLs available for OPTIONS check"
+                    ),
+                },
             )
         except AgentExecutionCancelled:
             raise

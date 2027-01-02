@@ -24,6 +24,7 @@ from app.scanners.executor import AgentExecutionCancelled
 from app.scanners.scope import ScopeValidationError, validate_target_in_scope
 from app.scanners.tool_runner import resolve_tool_binary
 from app.scanners.transport.pinned_http import create_pinned_client
+from app.services.telemetry_service import record_tool_output
 
 
 COMMON_PATHS: tuple[str, ...] = (
@@ -66,7 +67,7 @@ COMMON_PATHS: tuple[str, ...] = (
     "/phpmyadmin",
 )
 
-DISCOVERED_STATUS_CODES = {200, 301, 302, 401, 403}
+DISCOVERED_STATUS_CODES = {200, 204, 301, 302, 401, 403}
 
 
 def load_wordlist_paths(
@@ -116,10 +117,8 @@ class DirectoryDiscoveryAgent:
         self._enable_external_tool = enable_external_tool
         self._wordlist_path = wordlist_path
 
-    def _effective_paths(self, context: AgentExecutionContext, max_entries: int) -> tuple[str, ...]:
-        if self._custom_paths:
-            return self._paths
-        wl = (
+    def _configured_wordlist(self, context: AgentExecutionContext) -> str | None:
+        return (
             self._wordlist_path
             or (
                 str(context.metadata.get("wordlist_path"))
@@ -128,6 +127,11 @@ class DirectoryDiscoveryAgent:
             )
             or settings.directory_wordlist_path
         )
+
+    def _effective_paths(self, context: AgentExecutionContext, max_entries: int) -> tuple[str, ...]:
+        if self._custom_paths:
+            return self._paths
+        wl = self._configured_wordlist(context)
         return load_wordlist_paths(wl, self._paths, max_entries=max_entries)
 
     def _run_ffuf(
@@ -181,6 +185,9 @@ class DirectoryDiscoveryAgent:
                     text=True,
                     timeout=max(5.0, min(timeout_seconds, 60.0)),
                     check=False,
+                )
+                record_tool_output(
+                    f"$ {' '.join(cmd)}\nreturncode={proc.returncode}\n{(getattr(proc, 'stderr', None) or '')[:1000]}"
                 )
             except (OSError, subprocess.SubprocessError):
                 return None
@@ -261,7 +268,32 @@ class DirectoryDiscoveryAgent:
         try:
             base_urls = collect_target_urls(context)
             if not base_urls:
-                return AgentResult(agent_id=self.agent_id, success=True)
+                return AgentResult(
+                    agent_id=self.agent_id,
+                    success=False,
+                    error="Directory discovery received 0 base URLs.",
+                )
+
+            configured_wl = self._configured_wordlist(context)
+            if configured_wl and not self._custom_paths:
+                wl_file = Path(configured_wl).expanduser()
+                if not wl_file.is_file():
+                    return AgentResult(
+                        agent_id=self.agent_id,
+                        success=False,
+                        error=f"Configured wordlist path does not exist: {configured_wl}",
+                    )
+
+            effective_words = self._effective_paths(context, max_entries=2000)
+            if not effective_words:
+                return AgentResult(
+                    agent_id=self.agent_id,
+                    success=False,
+                    error="Directory discovery wordlist is empty (0 entries).",
+                )
+            record_tool_output(
+                f"A07 start: base_urls={base_urls} wordlist_path={configured_wl or 'builtin'} word_count={len(effective_words)}"
+            )
 
             deadline = time.monotonic() + context.timeout_seconds
             per_request_timeout = min(10.0, float(context.timeout_seconds))
@@ -277,6 +309,11 @@ class DirectoryDiscoveryAgent:
                     if context.cancel_event.is_set():
                         raise AgentExecutionCancelled("Directory discovery was cancelled.")
 
+                    hostname = urlsplit(base_url).hostname or ""
+                    soft404 = self._baseline_soft404(
+                        client, base_url, context, hostname, per_request_timeout
+                    )
+
                     # Try ffuf (-ac) first when no custom client_factory is injected.
                     if self._enable_external_tool and self._client_factory is None:
                         remaining = max(1.0, deadline - time.monotonic())
@@ -288,12 +325,7 @@ class DirectoryDiscoveryAgent:
                                     candidates.append(cand)
                             continue
 
-                    hostname = urlsplit(base_url).hostname or ""
-                    soft404 = self._baseline_soft404(
-                        client, base_url, context, hostname, per_request_timeout
-                    )
-
-                    for path in self._effective_paths(context, max_entries=120):
+                    for path in effective_words[:120]:
                         if context.cancel_event.is_set():
                             raise AgentExecutionCancelled(
                                 "Directory discovery was cancelled."
@@ -364,6 +396,17 @@ class DirectoryDiscoveryAgent:
                     agent_id=self.agent_id,
                     success=True,
                     asset_candidates=tuple(candidates),
+                    metadata={
+                        "base_urls": base_urls,
+                        "wordlist_path": configured_wl or "builtin",
+                        "word_count": len(effective_words),
+                        "status": "completed" if candidates else "no_results",
+                        "status_reason": (
+                            f"Discovered {len(candidates)} accessible paths"
+                            if candidates
+                            else f"Probed {len(effective_words)} paths across {len(base_urls)} base URLs; no non-404 paths found"
+                        ),
+                    },
                 )
             finally:
                 client.close()

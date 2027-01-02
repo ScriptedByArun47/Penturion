@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -15,7 +16,10 @@ from app.scanners.agent_result import AgentResult
 from app.scanners.base import ScanFinding
 from app.scanners.checks._http_helper import request_urls
 from app.scanners.executor import AgentExecutionCancelled
-from app.scanners.recon.parameter_discovery import extract_js_api_calls
+from app.scanners.recon.parameter_discovery import (
+    extract_html_crawl_details,
+    extract_js_api_calls,
+)
 from app.scanners.scope import ScopeValidationError, validate_target_in_scope
 from app.scanners.transport.pinned_http import create_pinned_client
 
@@ -176,10 +180,18 @@ class JavaScriptDiscoveryAgent:
                         )
                     )
 
+            inline_scripts_count = 0
+            external_js_count = 0
             for base_url, response in responses:
                 body = response.text or ""
+                base_href, _links, parser_scripts, _forms = extract_html_crawl_details(body)
+                resolve_base = urljoin(base_url, base_href) if base_href else base_url
+                raw_script_refs = list(parser_scripts)
                 for match in SCRIPT_SRC_RE.finditer(body):
-                    resolved, _ = urldefrag(urljoin(base_url, match.group(1).strip()))
+                    raw_script_refs.append(match.group(1).strip())
+
+                for raw_ref in raw_script_refs:
+                    resolved, _ = urldefrag(urljoin(resolve_base, raw_ref))
                     if not resolved or resolved in seen_js:
                         continue
                     try:
@@ -202,6 +214,7 @@ class JavaScriptDiscoveryAgent:
                     if not script_body:
                         continue
                     inline_idx += 1
+                    inline_scripts_count += 1
                     inline_id = f"{base_url}#inline-script-{inline_idx}"
                     extracted = _extract_js_endpoints(script_body)
                     meta: dict[str, object] = {
@@ -247,15 +260,38 @@ class JavaScriptDiscoveryAgent:
                         if context.request_limiter.acquire(hostname, timeout=per_request_timeout):
                             try:
                                 js_resp = client.get(js_url)
+                                hops = 0
+                                curr_url = js_url
+                                while js_resp.status_code in (301, 302, 303, 307, 308) and hops < 2:
+                                    loc = js_resp.headers.get("location")
+                                    if not loc:
+                                        break
+                                    next_loc, _ = urldefrag(urljoin(curr_url, loc))
+                                    try:
+                                        validate_target_in_scope(
+                                            next_loc,
+                                            context.authorized_value,
+                                            context.target_type,
+                                        )
+                                    except ScopeValidationError:
+                                        break
+                                    hops += 1
+                                    curr_url = next_loc
+                                    js_resp = client.get(next_loc)
+
                                 if js_resp.status_code == 200 and js_resp.content:
                                     ctype = js_resp.headers.get("content-type", "").lower()
                                     raw = js_resp.content[: self._max_js_bytes]
                                     text = raw.decode("utf-8", errors="replace")
                                     stripped = text.lstrip()
-                                    if "text/html" not in ctype and not stripped.startswith("<"):
+                                    is_js_ctype = any(t in ctype for t in ("javascript", "ecmascript", "jscript"))
+                                    if is_js_ctype or ("text/html" not in ctype and not stripped.startswith("<")):
                                         js_text = text
+                                        external_js_count += 1
                                         meta["http_status"] = js_resp.status_code
+                                        meta["content_type"] = ctype or "application/javascript"
                                         meta["content_length"] = len(js_resp.content)
+                                        meta["sha256"] = hashlib.sha256(raw).hexdigest()
                                         meta["content"] = text
                                         extracted_paths = _extract_js_endpoints(text)
                                         if extracted_paths:
@@ -363,11 +399,29 @@ class JavaScriptDiscoveryAgent:
                 finally:
                     client.close()
 
+            inline_only = external_js_count == 0 and inline_scripts_count > 0
+            status_val = "completed" if candidates else "no_results"
+            status_reason = (
+                f"Pages contain only inline scripts ({inline_scripts_count} inline blocks, 0 external JS files)"
+                if inline_only
+                else (
+                    f"Collected {external_js_count} external JS files and {inline_scripts_count} inline scripts"
+                    if candidates
+                    else "No external or inline JavaScript assets found on crawled pages"
+                )
+            )
             return AgentResult(
                 agent_id=self.agent_id,
                 success=True,
                 findings=tuple(findings),
                 asset_candidates=tuple(candidates),
+                metadata={
+                    "external_js_count": external_js_count,
+                    "inline_scripts_count": inline_scripts_count,
+                    "inline_only": inline_only,
+                    "status": status_val,
+                    "status_reason": status_reason,
+                },
             )
         except AgentExecutionCancelled:
             raise

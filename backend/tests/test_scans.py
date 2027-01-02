@@ -411,3 +411,137 @@ def test_full_scan_forwards_and_cleans_up_ephemeral_auth_headers(auth_client, ta
     assert captured_meta["secondary_auth_headers"] == {"Authorization": "Bearer userB"}
     assert not _scan_auth_path(scan_id).exists()
 
+
+def test_create_scan_defaults_scan_type_to_full(auth_client, target_id):
+    from tests.test_scan_lifecycle import create_approved_authorization
+
+    authorization_request_id = create_approved_authorization(auth_client, target_id)
+
+    response = auth_client.post(
+        "/api/v1/scans",
+        json={
+            "target_id": target_id,
+            "authorization_request_id": authorization_request_id,
+        },
+    )
+    assert response.status_code == 201
+    assert response.json()["scan_type"] == "full"
+
+
+def test_full_scan_performs_form_login_and_injects_session_cookie(auth_client, target_id, monkeypatch):
+    from urllib.parse import parse_qs
+    from unittest.mock import patch
+    import httpx
+    from tests.test_full_scan_orchestration import create_approved_authorization
+    from tests.test_scan_lifecycle import get_test_db
+    from app.scanners.orchestrator import OrchestrationResult
+    from app.services.scan_service import _scan_auth_path, process_next_scan
+
+    auth_req_id = create_approved_authorization(auth_client, target_id)
+    login_requests: list[tuple[str, str]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/login" and req.method == "GET":
+            login_requests.append(("GET", ""))
+            return httpx.Response(
+                200,
+                headers={
+                    "content-type": "text/html",
+                    "set-cookie": "pre_sess=boot; Path=/",
+                },
+                text=(
+                    '<form action="/login" method="POST">'
+                    '<input type="hidden" name="csrf_token" value="tok-123"/>'
+                    '<input type="text" name="username"/>'
+                    '<input type="password" name="password"/>'
+                    "</form>"
+                ),
+            )
+        if req.url.path == "/login" and req.method == "POST":
+            body = req.content.decode("utf-8")
+            login_requests.append(("POST", body))
+            parsed = parse_qs(body)
+            assert parsed["csrf_token"] == ["tok-123"]
+            assert parsed["username"] == ["alice"]
+            assert parsed["password"] == ["s3cr3t"]
+            return httpx.Response(
+                302,
+                headers={
+                    "location": "/dashboard",
+                    "set-cookie": "session=auth-xyz; Path=/; HttpOnly",
+                },
+            )
+        return httpx.Response(404, text="not found")
+
+    transport = httpx.MockTransport(handler)
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        httpx,
+        "Client",
+        lambda **kwargs: real_client(transport=transport, follow_redirects=kwargs.get("follow_redirects", False)),
+    )
+
+    res = auth_client.post(
+        "/api/v1/scans",
+        json={
+            "target_id": target_id,
+            "authorization_request_id": auth_req_id,
+            "login_config": {
+                "login_url": "https://scan-test.example.com/login",
+                "username": "alice",
+                "password": "s3cr3t",
+            },
+        },
+    )
+    assert res.status_code == 201
+    data = res.json()
+    assert data["scan_type"] == "full"
+    scan_id = data["id"]
+    assert _scan_auth_path(scan_id).is_file()
+
+    captured_meta = {}
+
+    def fake_run(self, context, **kwargs):
+        captured_meta.update(context.metadata)
+        return OrchestrationResult(results={}, findings=(), discovered_assets=())
+
+    db_generator, db = get_test_db(auth_client)
+    try:
+        with patch("app.services.scan_service.AgentOrchestrator.run", new=fake_run):
+            processed = process_next_scan(db)
+        assert processed is not None
+        assert processed.status == "completed"
+    finally:
+        db_generator.close()
+
+    assert len(login_requests) == 2
+    cookie_header = captured_meta["auth_headers"]["Cookie"]
+    assert "session=auth-xyz" in cookie_header
+    assert not _scan_auth_path(scan_id).exists()
+
+
+def test_perform_form_login_rejects_out_of_scope_login_url():
+    from app.services.scan_service import _perform_form_login
+
+    called = False
+
+    def fail_factory(_timeout: float):
+        nonlocal called
+        called = True
+        raise AssertionError("Should not open HTTP client for out-of-scope login_url")
+
+    cookie = _perform_form_login(
+        {
+            "login_url": "https://evil.example.net/login",
+            "username": "alice",
+            "password": "secret",
+        },
+        authorized_value="example.com",
+        target_type="domain",
+        timeout_seconds=5.0,
+        client_factory=fail_factory,
+    )
+    assert cookie is None
+    assert called is False
+
+

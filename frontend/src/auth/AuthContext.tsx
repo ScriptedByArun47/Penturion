@@ -14,8 +14,9 @@ import type { User } from "../types";
 interface AuthState {
   user: User | null;
   loading: boolean; // true while a saved session is being restored
-  isReviewer: boolean; // reviewer or admin (UI convenience only, the backend enforces it)
-  login: (email: string, password: string) => Promise<void>;
+  isReviewer: boolean; // reviewer only (UI convenience; backend enforces it)
+  isAdmin: boolean; // admin only (UI convenience; backend enforces it)
+  login: (email: string, password: string) => Promise<User>;
   logout: () => void;
 }
 
@@ -52,7 +53,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const { access_token } = await loginRequest({ email, password });
     tokenStore.set(access_token);
     try {
-      setUser(await getCurrentUser());
+      const me = await getCurrentUser();
+      setUser(me);
+      return me;
     } catch (err) {
       tokenStore.clear();
       throw err;
@@ -68,7 +71,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () => ({
       user,
       loading,
-      isReviewer: user?.role === "reviewer" || user?.role === "admin",
+      isReviewer: user?.role === "reviewer",
+      isAdmin: user?.role === "admin",
       login,
       logout,
     }),

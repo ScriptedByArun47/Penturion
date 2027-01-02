@@ -22,6 +22,8 @@ class Settings(BaseSettings):
     cve_feed_path: str | None = None
     jwt_secret_key: str
     access_token_expire_minutes: int = 15
+    raw_data_retention_days: int = 30
+    max_raw_body_bytes: int = 262144
 
     model_config = SettingsConfigDict(
         env_file=PROJECT_ROOT / ".env",

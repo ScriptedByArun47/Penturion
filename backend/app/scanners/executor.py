@@ -15,6 +15,7 @@ from app.scanners.registry import (
     AGENT_REGISTRY,
     AgentDefinition,
 )
+from app.services.telemetry_service import reset_current_agent, set_current_agent
 
 
 class SecurityAgent(Protocol):
@@ -83,6 +84,11 @@ class AgentExecutor:
             )
 
         implementation = self.implementations[agent_id]
+        token = set_current_agent(context.scan_id, agent_id, 1)
+        input_counts: dict[str, int] = {}
+        for asset in context.discovered_assets:
+            src = asset.source_agent or "target"
+            input_counts[src] = input_counts.get(src, 0) + 1
 
         try:
             result = implementation.execute(context)
@@ -98,6 +104,9 @@ class AgentExecutor:
                     f"received {result.agent_id}."
                 )
 
+            if "inputs_received" not in result.metadata:
+                result.metadata["inputs_received"] = input_counts
+
             return result
 
         except AgentExecutionCancelled:
@@ -109,6 +118,8 @@ class AgentExecutor:
                 success=False,
                 error=f"{type(exc).__name__}: {exc}"[:2000],
             )
+        finally:
+            reset_current_agent(token)
 
     def execute_batch(
         self,

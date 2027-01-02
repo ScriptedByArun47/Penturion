@@ -10,6 +10,12 @@ from app.models.finding import Finding
 from app.models.agent_execution import AgentExecution
 from app.models.discovered_asset import DiscoveredAsset
 from app.models.dns_record import DNSRecord
+from app.models.admin_telemetry import (
+    AgentHandoff,
+    AgentHttpExchange,
+    AgentOutput,
+    AuditLog,
+)
 
 __all__ = [
     "Base",
@@ -21,5 +27,9 @@ __all__ = [
     "Finding",
     "AgentExecution",
     "DiscoveredAsset",
-    "DNSRecord"
+    "DNSRecord",
+    "AgentHttpExchange",
+    "AgentOutput",
+    "AgentHandoff",
+    "AuditLog",
 ]

@@ -97,12 +97,153 @@ export interface Scan {
   completed_at: string | null;
 }
 
+export interface ScanLoginConfig {
+  login_url: string;
+  username: string;
+  password: string;
+  username_field?: string;
+  password_field?: string;
+}
+
 export interface ScanCreate {
   target_id: string;
   authorization_request_id: string;
   scan_type?: "web" | "full";
+  crawl_depth?: number;
+  max_crawl_urls?: number;
   auth_headers?: Record<string, string>;
   secondary_auth_headers?: Record<string, string>;
+  login_config?: ScanLoginConfig;
+}
+
+export interface AdminScanSummary {
+  id: string;
+  target_id: string;
+  target_value: string;
+  requested_by: string;
+  requested_by_email: string;
+  status: string;
+  scan_type: string;
+  agents_completed: number;
+  agents_total: number;
+  issues_count: number;
+  error_message?: string | null;
+  created_at: string;
+  started_at?: string | null;
+  completed_at?: string | null;
+}
+
+export interface AdminAgentIssueItem {
+  scan_id: string;
+  target_value: string;
+  agent_id: string;
+  agent_name: string;
+  severity_label: string;
+  message: string;
+  created_at: string;
+}
+
+export interface AdminDashboard {
+  scans_running: number;
+  scans_completed: number;
+  scans_failed: number;
+  agent_issues: number;
+  active_users: number;
+  recent_scans: AdminScanSummary[];
+  issues: AdminAgentIssueItem[];
+}
+
+export interface PaginatedResponse<T> {
+  items: T[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface AdminAgentRunSummary {
+  id: string;
+  scan_id: string;
+  agent_id: string;
+  agent_name: string;
+  attempt_number: number;
+  status: string;
+  started_at?: string | null;
+  completed_at?: string | null;
+  duration_ms?: number | null;
+  findings_count: number;
+  assets_discovered: number;
+  exchanges_count: number;
+  error_message?: string | null;
+}
+
+export interface AdminHttpExchangeDetail {
+  id: string;
+  method: string;
+  url: string;
+  request_headers: Record<string, unknown>;
+  request_body: string;
+  request_truncated: boolean;
+  response_status?: number | null;
+  response_headers: Record<string, unknown>;
+  response_body: string;
+  response_truncated: boolean;
+  duration_ms?: number | null;
+  created_at: string;
+}
+
+export interface AdminAgentRunDetail {
+  scan_id: string;
+  target_value: string;
+  agent_id: string;
+  agent_name: string;
+  attempt_number: number;
+  status: string;
+  started_at?: string | null;
+  completed_at?: string | null;
+  duration_ms?: number | null;
+  error_message?: string | null;
+  received_from: string[];
+  sent_to: string[];
+  exchanges: AdminHttpExchangeDetail[];
+  raw_tool_output: string;
+  raw_output_truncated: boolean;
+  parsed_findings: Array<Record<string, unknown>>;
+  error_detail?: string | null;
+}
+
+export interface AdminHandoffItem {
+  id: string;
+  scan_id: string;
+  source_agent: string;
+  source_agent_name: string;
+  target_agent: string;
+  target_agent_name: string;
+  data_type: string;
+  item_count: number;
+  payload: string;
+  payload_truncated: boolean;
+  created_at: string;
+}
+
+export interface AdminUserItem {
+  id: string;
+  email: string;
+  role: string;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+  last_active_at?: string | null;
+}
+
+export interface AdminAuditLogItem {
+  id: string;
+  user_id?: string | null;
+  user_email: string;
+  action: string;
+  target_item: string;
+  ip_address?: string | null;
+  metadata_json: Record<string, unknown>;
+  created_at: string;
 }
 
 export interface AgentExecution {

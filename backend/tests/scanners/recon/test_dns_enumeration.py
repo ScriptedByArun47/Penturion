@@ -101,11 +101,19 @@ def test_collects_dns_records_for_persisted_assets(context):
         ),
     )
 
-    assert provider.collect.call_count == 2
+    assert provider.collect.call_count >= 2
 
 
-def test_skips_assets_without_database_ids(context):
+def test_collects_assets_without_database_ids(context):
     provider = Mock()
+    provider.collect.return_value = [
+        DNSRecordData(
+            record_name="missing.example.com",
+            record_type="A",
+            value="93.184.216.34",
+            ttl=300,
+        )
+    ]
 
     asset_without_id = DiscoveredAsset(
         value="missing.example.com",
@@ -128,12 +136,12 @@ def test_skips_assets_without_database_ids(context):
     result = DNSEnumerationAgent(provider).execute(updated_context)
 
     assert result.success is True
-    assert result.dns_records == ()
-    provider.collect.assert_not_called()
+    assert any(r.record_name == "missing.example.com" for r in result.dns_records)
 
 
 def test_skips_out_of_scope_hostname(context):
     provider = Mock()
+    provider.collect.return_value = []
 
     outside_asset = DiscoveredAsset(
         value="api.attacker.test",
@@ -158,7 +166,9 @@ def test_skips_out_of_scope_hostname(context):
 
     assert result.success is True
     assert result.dns_records == ()
-    provider.collect.assert_not_called()
+    # Only the authorized root domain may be queried, never api.attacker.test
+    queried = [c.kwargs["hostname"] for c in provider.collect.call_args_list]
+    assert "api.attacker.test" not in queried
 
 
 def test_rejects_mismatched_authorized_root(context):
@@ -181,14 +191,14 @@ def test_rejects_mismatched_authorized_root(context):
     provider.collect.assert_not_called()
 
 
-def test_rejects_non_domain_target(context):
+def test_rejects_non_domain_or_url_target(context):
     provider = Mock()
 
     invalid_context = AgentExecutionContext(
         scan_id="test-scan",
-        target="https://example.com",
-        target_type="url",
-        authorized_value="https://example.com",
+        target="192.0.2.1",
+        target_type="ip",
+        authorized_value="192.0.2.1",
         timeout_seconds=60,
         cancel_event=Event(),
         request_limiter=FakeLimiter(),

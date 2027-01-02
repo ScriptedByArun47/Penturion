@@ -78,12 +78,28 @@ def test_a04_port_scanning_detects_open_ports():
         AssetCandidate(
             value="app.example.com:80",
             asset_type="open_port",
-            metadata={"host": "app.example.com", "ip": "93.184.216.34", "port": 80, "service": "http"},
+            metadata={
+                "host": "app.example.com",
+                "ip": "93.184.216.34",
+                "port": 80,
+                "state": "open",
+                "protocol": "tcp",
+                "service": "http",
+                "version": None,
+            },
         ),
         AssetCandidate(
             value="app.example.com:443",
             asset_type="open_port",
-            metadata={"host": "app.example.com", "ip": "93.184.216.34", "port": 443, "service": "https"},
+            metadata={
+                "host": "app.example.com",
+                "ip": "93.184.216.34",
+                "port": 443,
+                "state": "open",
+                "protocol": "tcp",
+                "service": "https",
+                "version": None,
+            },
         ),
     )
 

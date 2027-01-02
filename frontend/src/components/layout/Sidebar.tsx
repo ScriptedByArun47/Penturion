@@ -21,9 +21,19 @@ const reviewerItems = [
   { to: "/reports", label: "Scan report" },
 ];
 
+const adminItems = [
+  { to: "/admin", label: "Dashboard" },
+  { to: "/admin/inspector", label: "Agent inspector" },
+  { to: "/admin/data-flow", label: "Data flow" },
+  { to: "/admin/users", label: "Users and roles" },
+  { to: "/admin/audit-log", label: "Audit log" },
+];
+
 export default function Sidebar() {
   const { user, isReviewer, logout } = useAuth();
-  const visibleItems = user?.role === "reviewer" ? reviewerItems : items;
+  const isAdmin = user?.role === "admin";
+  const isSimpleSidebar = user?.role === "reviewer" || isAdmin;
+  const visibleItems = isAdmin ? adminItems : user?.role === "reviewer" ? reviewerItems : items;
 
   return (
     <aside className="sidebar">
@@ -31,18 +41,21 @@ export default function Sidebar() {
       {user?.role === "reviewer" && (
         <span className="sidebar-role-badge">Reviewer account</span>
       )}
+      {isAdmin && (
+        <span className="sidebar-role-badge">Admin account</span>
+      )}
       <nav className="sidebar-nav">
         {visibleItems.map(({ to, label }) => (
           <NavLink
             key={to}
             to={to}
-            end={to === "/"}
+            end={to === "/" || to === "/admin"}
             className={({ isActive }) => `nav-link${isActive ? " active" : ""}`}
           >
             {label}
           </NavLink>
         ))}
-        {user?.role === "reviewer" && (
+        {isSimpleSidebar && (
           <button
             type="button"
             className="nav-link nav-link-btn"
@@ -52,7 +65,7 @@ export default function Sidebar() {
           </button>
         )}
       </nav>
-      {user?.role !== "reviewer" && (
+      {!isSimpleSidebar && (
         <div className="sidebar-footer">
           <div className="sidebar-meta">
             <span className="mode-text">{USE_MOCK ? "Sample data" : "Live API"}</span>
